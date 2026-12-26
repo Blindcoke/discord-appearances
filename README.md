@@ -29,6 +29,15 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
 - Discord shows a preview before a call's camera goes live. The app follows Discord's local call log (`discord-webrtc_0`) so the entrance plays again when the call itself starts, and so your camera switches off promptly. Other apps fall back to a check every 30 seconds.
 - Builds are signed ad hoc, so macOS may ask for camera access again after a rebuild.
 
+## Design notes
+
+- While nobody is watching, the app sleeps until the camera driver reports that it was opened.
+- Video uses the camera's native 420v format, and App Nap is held off only while video is live. If the Mac gets hot, video drops to 15 fps.
+- If the camera is unplugged or stalls, the app shows the opening scene and reconnects, to another camera if needed.
+- It borrows OBS's camera driver because shipping its own camera extension needs a signing identity. Shaders compile at launch (about 0.3 s) so that building doesn't need Xcode's separate Metal Toolchain.
+- Logs: `/usr/bin/log stream --predicate 'subsystem == "local.discord-appearances"'`
+- To work on it in Xcode, open `Package.swift`. Format with `swift format -i -r Sources`.
+
 ## Tests
 
     B="build/Discord Appearances.app/Contents/MacOS/DiscordAppearances"
