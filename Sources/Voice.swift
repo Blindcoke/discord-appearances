@@ -1,39 +1,62 @@
 import AVFoundation
 import Speech
 
-/// Decides whether a transcript contains "Amaterasu".
-enum Spell {
-    /// English recognition writes the word many ways ("I'm a terrasu", "Emmaaterasu"), so match its sounds.
-    private static let english = try! NSRegularExpression(
-        pattern: "(^| )(i|e|a|o|u)+h?m+ ?(a|e|i|o|u)*h? ?t+h? ?(a|e|i)+h? ?r+ ?(a|e|i|o)+h? ?s+h? ?(u|o|oo|ue|ew|uh|you)( |$)")
-    static func heard(english s: String) -> Bool {
-        let t = String(s.lowercased().compactMap { $0.isLetter || $0 == " " ? $0 : nil })
-        return english.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+/// The words that can be spoken, and how to find them in a transcript.
+enum Spell: CaseIterable {
+    case amaterasu, tsukuyomi, sharingan
+    var power: Effect.Power {
+        switch self {
+        case .amaterasu: .blackFlames
+        case .tsukuyomi: .redMoon
+        case .sharingan: .eyes
+        }
     }
-    static func heard(japanese s: String) -> Bool {
+    static let hints = ["Amaterasu", "アマテラス", "天照", "Tsukuyomi", "ツクヨミ", "月読", "Sharingan", "シャリンガン", "写輪眼"]
+
+    /// English recognition writes the word many ways ("I'm a terrasu", "Emmaaterasu"), so match its sounds.
+    private static let burning = try! NSRegularExpression(
+        pattern: "(^| )(i|e|a|o|u)+h?m+ ?(a|e|i|o|u)*h? ?t+h? ?(a|e|i)+h? ?r+ ?(a|e|i|o)+h? ?s+h? ?(u|o|oo|ue|ew|uh|you)( |$)")
+    static func heard(english s: String) -> [Spell] {
+        let t = String(s.lowercased().compactMap { $0.isLetter || $0 == " " ? $0 : nil })
+        var out: [Spell] = []
+        if burning.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil { out.append(.amaterasu) }
+        if ["tsukuyomi", "tsukiyomi", "sukuyomi", "tsukoyomi"].contains(where: t.contains) { out.append(.tsukuyomi) }
+        // not "sharing an" or "sharing again", which people say all the time
+        if ["sharingan", "sharinghan", "sharin gan", "shareen gan", "shareen han", "sharingon"].contains(where: t.contains) {
+            out.append(.sharingan)
+        }
+        return out
+    }
+    static func heard(japanese s: String) -> [Spell] {
         let t = s.applyingTransform(.hiraganaToKatakana, reverse: false)!.filter { !$0.isWhitespace && $0 != "ー" && $0 != "・" }
-        return ["アマテラス", "アマテラズ", "アマデラス", "アバテラス", "天照", "天テラス"].contains(where: t.contains)
+        let spellings: [Spell: [String]] = [
+            .amaterasu: ["アマテラス", "アマテラズ", "アマデラス", "アバテラス", "天照", "天テラス"],
+            .tsukuyomi: ["ツクヨミ", "ツキヨミ", "ツクユミ", "月読", "月詠"],
+            // this model also writes "sharing again" as "Sharingan" or シャリンガン, so only the real spelling counts
+            .sharingan: ["写輪眼"],
+        ]
+        return allCases.filter { spellings[$0]!.contains(where: t.contains) }
     }
 }
 
 /// Listens for the word on this Mac only: Apple's English and Japanese models run side by side, and nothing is recorded.
 @available(macOS 26, *)
 final class WordSpotter: @unchecked Sendable {  // state is guarded by `lock` or used from one thread
-    private let modules: [(DictationTranscriber, (String) -> Bool)]
+    private let modules: [(DictationTranscriber, (String) -> [Spell])]
     private let analyzer: SpeechAnalyzer, input: AsyncStream<AnalyzerInput>, feed: AsyncStream<AnalyzerInput>.Continuation
     private var tasks: [Task<Void, Never>] = [], converter: AVAudioConverter?
     let format: AVAudioFormat
     private let lock = NSLock()
-    private var usedUpTo = CMTime.zero
+    private var usedUpTo: [Spell: CMTime] = [:]
 
     /// Downloads Apple's speech models the first time.
-    init?(onWord: @escaping () -> Void, onEnd: @escaping () -> Void = {}) async {
+    init?(onWord: @escaping (Spell) -> Void, onEnd: @escaping () -> Void = {}) async {
         func make(_ id: String) -> DictationTranscriber {
             DictationTranscriber(
                 locale: Locale(identifier: id), contentHints: [.shortForm], transcriptionOptions: [],
                 reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
         }
-        var ready: [(DictationTranscriber, (String) -> Bool)] = []
+        var ready: [(DictationTranscriber, (String) -> [Spell])] = []
         for (id, test) in [("en-US", Spell.heard(english:)), ("ja-JP", Spell.heard(japanese:))] {
             let m = make(id)
             do {
@@ -47,7 +70,7 @@ final class WordSpotter: @unchecked Sendable {  // state is guarded by `lock` or
         (input, feed) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(200))
         analyzer = SpeechAnalyzer(modules: ready.map(\.0), options: .init(priority: .userInitiated, modelRetention: .lingering))
         let hints = AnalysisContext()
-        hints.contextualStrings[.general] = ["Amaterasu", "アマテラス", "天照"]
+        hints.contextualStrings[.general] = Spell.hints
         do {
             try await analyzer.setContext(hints)
             try await analyzer.start(inputSequence: input)
@@ -59,8 +82,8 @@ final class WordSpotter: @unchecked Sendable {  // state is guarded by `lock` or
             tasks.append(
                 Task { [weak self] in
                     do {
-                        for try await r in m.results where test(String(r.text.characters)) {
-                            if self?.isNew(r.range) == true { onWord() }
+                        for try await r in m.results {
+                            for word in test(String(r.text.characters)) where self?.isNew(word, r.range) == true { onWord(word) }
                         }
                     } catch { log.error("speech: \(error)") }
                     if !Task.isCancelled { onEnd() }
@@ -68,11 +91,12 @@ final class WordSpotter: @unchecked Sendable {  // state is guarded by `lock` or
         }
     }
     /// The same word is reported again and again while a sentence is refined, and by both languages.
-    private func isNew(_ r: CMTimeRange) -> Bool {
+    private func isNew(_ word: Spell, _ r: CMTimeRange) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard r.start >= usedUpTo else { return false }
-        usedUpTo = CMTimeMaximum(r.end, usedUpTo) + CMTime(seconds: 0.3, preferredTimescale: 1000)
+        let used = usedUpTo[word] ?? .zero
+        guard r.start >= used else { return false }
+        usedUpTo[word] = CMTimeMaximum(r.end, used) + CMTime(seconds: 0.3, preferredTimescale: 1000)
         return true
     }
 
@@ -110,9 +134,9 @@ final class WordSpotter: @unchecked Sendable {  // state is guarded by `lock` or
 @available(macOS 26, *)
 final class VoiceListener: @unchecked Sendable {  // state lives on `queue`
     private let queue = DispatchQueue(label: "voice")
-    private let onWord: () -> Void
+    private let onWord: (Spell) -> Void
     private var engine: AVAudioEngine?, spotter: WordSpotter?, wanted = false, round = 0, observer: NSObjectProtocol?
-    init(onWord: @escaping () -> Void) { self.onWord = onWord }
+    init(onWord: @escaping (Spell) -> Void) { self.onWord = onWord }
 
     func start() {
         queue.async { [self] in
@@ -132,7 +156,7 @@ final class VoiceListener: @unchecked Sendable {  // state lives on `queue`
         round += 1
         let mine = round
         Task { [weak self] in
-            let s = await WordSpotter(onWord: { self?.onWord() }, onEnd: { self?.retry(mine) })
+            let s = await WordSpotter(onWord: { self?.onWord($0) }, onEnd: { self?.retry(mine) })
             guard let self else {
                 s?.stop()
                 return
@@ -159,7 +183,7 @@ final class VoiceListener: @unchecked Sendable {  // state lives on `queue`
         engine = e
         do {
             try e.start()
-            log.notice("listening for Amaterasu")
+            log.notice("listening for spells")
         } catch {
             log.error("microphone: \(error)")
             retry(mine)

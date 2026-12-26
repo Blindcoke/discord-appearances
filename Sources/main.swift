@@ -315,9 +315,9 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         guard #available(macOS 26, *) else { return }
         let on = voiceOn && session?.active == true
         if voice == nil, on {
-            voice = VoiceListener { [unowned self] in
-                log.notice("heard Amaterasu")
-                cast(.blackFlames)
+            voice = VoiceListener { [unowned self] word in
+                log.notice("heard \(String(describing: word), privacy: .public)")
+                cast(word.power)
             }
         }
         guard let v = voice as? VoiceListener else { return }
@@ -384,12 +384,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Replay Entrance", #selector(replay))
         add("Scatter into Crows", #selector(crows))
         add("Amaterasu", #selector(flames))
+        add("Tsukuyomi", #selector(redMoon))
+        add("Sharingan", #selector(eyes))
         m.addItem(.separator())
         add("Hand Signs", #selector(toggleSigns), on: signs)
         if #available(macOS 26, *) {
             let denied = AVCaptureDevice.authorizationStatus(for: .audio) == .denied
             add(
-                denied ? "Say “Amaterasu” (allow the microphone in System Settings)" : "Say “Amaterasu”", #selector(toggleVoice),
+                denied ? "Voice Spells (allow the microphone in System Settings)" : "Voice Spells", #selector(toggleVoice),
                 on: voice && !denied)
         }
         add("Itachi Look", #selector(toggleLook), on: look)
@@ -407,6 +409,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func replay() { engine.replay() }
     @objc func crows() { engine.cast(.crows) }
     @objc func flames() { engine.cast(.blackFlames) }
+    @objc func redMoon() { engine.cast(.redMoon) }
+    @objc func eyes() { engine.cast(.eyes) }
     @objc func toggleSigns() {
         UserDefaults.standard.set(!signs, forKey: "handSigns")
         engine.watchHands(signs)

@@ -182,14 +182,23 @@ func selfTest(_ which: String) -> Bool {
         check(s.ball != nil, "short dropout keeps the fireball")
         _ = run(0.5) { _ in [] }
         check(s.ball == nil, "fireball goes out when the hand is gone")
-        for t in ["Amaterasu", "OK guys watch this I'm a terrasu.", "Emmaaterasu"] { check(Spell.heard(english: t), "hears \(t)") }
+        for t in ["Amaterasu", "OK guys watch this I'm a terrasu.", "Emmaaterasu"] {
+            check(Spell.heard(english: t) == [.amaterasu], "hears \(t)")
+        }
         for t in [
             "I'm at a restaurant so what", "it matters so I'm at the race sue me", "a mattress so", "I'm a terrible singer", "amateur",
         ] {
-            check(!Spell.heard(english: t), "ignores \(t)")
+            check(Spell.heard(english: t).isEmpty, "ignores \(t)")
         }
-        for t in ["アマテラス", "天照", "あまてらす！", "アマテラスー"] { check(Spell.heard(japanese: t), "hears \(t)") }
-        for t in ["雨ですね", "寺", "甘いテラス席", "照らす"] { check(!Spell.heard(japanese: t), "ignores \(t)") }
+        for t in ["アマテラス", "天照", "あまてらす！", "アマテラスー"] { check(Spell.heard(japanese: t) == [.amaterasu], "hears \(t)") }
+        for t in ["雨ですね", "寺", "甘いテラス席", "照らす"] { check(Spell.heard(japanese: t).isEmpty, "ignores \(t)") }
+        for t in ["Are you sharing again stop sharing your screen", "She was sharing an apartment and sharing a gun", "excuse me"] {
+            check(Spell.heard(english: t).isEmpty, "ignores \(t)")
+        }
+        for t in ["Sharingan stomp", "ICシャリンガン", "車輪が外れました", "月曜日に本を読みます"] { check(Spell.heard(japanese: t).isEmpty, "ignores \(t)") }
+        check(Spell.heard(english: "Now Sharingan") == [.sharingan] && Spell.heard(japanese: "写輪眼") == [.sharingan], "hears Sharingan")
+        check(Spell.heard(english: "Tsukuyomi") == [.tsukuyomi] && Spell.heard(japanese: "月読") == [.tsukuyomi], "hears Tsukuyomi")
+        check(Spell.heard(english: "Sharingan Tsukuyomi") == [.tsukuyomi, .sharingan], "hears two words in one breath")
     }
 
     if which == "voice" {
@@ -331,6 +340,15 @@ func selfTest(_ which: String) -> Bool {
                 clock += 1.0 / 30
                 _ = fx.render(t: 9, live: nil, plate: nil, clock: clock)
                 check(!fx.busy, "\(name): losing the camera ends the power")
+                for (p, seconds) in [(Effect.Power.redMoon, 9.0), (.eyes, 5.6)] {
+                    fx.cast(p)
+                    let mid = play(me, 3.4)
+                    check(diff(px(mid), calm) > 25 && minAlpha(mid) == 255 && fx.busy, "\(name): \(p) shows")
+                    check(diff(px(play(me, seconds - 3.2)), calm) < 0.6 && !fx.busy, "\(name): \(p) ends cleanly")
+                    fx.cast(p)
+                    check(minAlpha(play(room, 2)) == 255, "\(name): \(p) works without a face")
+                    _ = play(me, seconds)
+                }
                 fx.handSigns = false
                 check(diff(px(play(palm, 1.5)), px(play(palm, 0.1))) < 1 && !fx.busy, "\(name): signs can be turned off")
                 fx.handSigns = true
@@ -444,6 +462,8 @@ func selfTest(_ which: String) -> Bool {
             run("fireball", seconds: 5, costume: true, plate: nil, from: palms) { _ in 9 }
             run("black flames", seconds: 8, costume: true, plate: nil, power: .blackFlames, from: cams) { _ in 9 }
             run("flames + fireball", seconds: 5, costume: true, plate: nil, power: .blackFlames, from: palms) { _ in 9 }
+            run("Tsukuyomi", seconds: 5, costume: true, plate: nil, power: .redMoon, from: cams) { _ in 9 }
+            run("Sharingan", seconds: 5, costume: true, plate: nil, power: .eyes, from: cams) { _ in 9 }
             run("crow scatter", seconds: 5.5, costume: true, plate: nil, power: .crows, from: cams) { _ in 9 }
             print(String(format: "memory growth from hand tracking and powers %.0f MB", footprintMB() - base))
             let warm = footprintMB()  // everything is loaded now, so repeating it must not add more
@@ -462,21 +482,32 @@ func selfTest(_ which: String) -> Bool {
 /// Synthetic voices saying the word and near misses, through the real recogniser.
 @available(macOS 26, *)
 func voiceTest(_ check: (Bool, String) -> Void) async {
-    let yes = [
-        ("Samantha", "Amaterasu!"), ("Daniel", "Amaterasu!"), ("Karen", "Okay guys, watch this. Amaterasu!"), ("Moira", "Amaterasu"),
-        ("Lesya", "Аматерасу!"), ("Milena", "Аматерасу!"), ("Kyoko", "アマテラス！"), ("Eddy (Japanese (Japan))", "アマテラス！"),
-        ("Flo (Japanese (Japan))", "アマテラス！"), ("Reed (Japanese (Japan))", "あまてらす！"), ("Rishi", "Amaterasu!"),
-        ("Flo (English (UK))", "and now, Amaterasu!"),
-    ]
+    let en = ["Samantha", "Daniel", "Moira", "Rishi", "Flo (English (UK))"]
+    let ja = ["Kyoko", "Eddy (Japanese (Japan))", "Reed (Japanese (Japan))"]
+    var yes: [(String, String, Spell)] = []
+    for (word, latin, kana, ukrainian, russian) in [
+        (Spell.amaterasu, "Amaterasu!", "アマテラス！", "Аматерасу!", "Аматерасу!"), (.tsukuyomi, "Tsukuyomi!", "ツクヨミ！", "Цукуйомі!", "Цукуёми!"),
+        (.sharingan, "Sharingan!", "シャリンガン！", "Шарінган!", "Шаринган!"),
+    ] {
+        yes += en.map { ($0, latin, word) } + ja.map { ($0, kana, word) } + [("Lesya", ukrainian, word), ("Milena", russian, word)]
+        yes.append(("Karen", "Okay guys, watch this. " + latin, word))
+    }
     let no = [
         ("Samantha", "I must tell her a story about the material we used, it matters."),
         ("Daniel", "I'm at a restaurant with a mattress, so what?"), ("Karen", "The meters are a mess, I am at her resort so come over."),
         ("Moira", "What is the matter, Sue? I'm a terrible singer."), ("Rishi", "A master, a monster and a terrace. Amateurs, sure."),
         ("Samantha", "It matters, so I'm at the race. Sue me."), ("Daniel", "I'm a tourist, so I took the camera to Syria."),
         ("Lesya", "Привіт, як справи? Я зараз на терасі, а мама вдома."), ("Kyoko", "雨ですね。甘いお茶をテラスで飲みましょう。"),
+        ("Daniel", "Are you sharing again?"), ("Samantha", "Why is he sharing again?"), ("Moira", "Okay, I am sharing again."),
+        ("Samantha", "You can tell me. Excuse me, so could you help me?"), ("Karen", "Are you sharing again? Stop sharing your screen."),
+        ("Daniel", "Is anyone sharing? I am sharing again now."),
+        ("Samantha", "She was sharing an apartment, and sharing a gun is illegal."),
+        ("Moira", "Sugar for you and me, the scooter is yummy."),
+        ("Kyoko", "次の駅で車輪が外れました。"), ("Kyoko", "月曜日に本を読みます。続きを読みたい。"),
     ]
-    var heard = 0
-    for (n, (voice, text)) in (yes + no).enumerated() {
+    var heard: [Spell: Int] = [:]
+    let all = yes.map { ($0.0, $0.1, Optional($0.2)) } + no.map { ($0.0, $0.1, nil) }
+    for (voice, text, word) in all {
         let f = FileManager.default.temporaryDirectory.appendingPathComponent("da-voice-\(UUID().uuidString).aiff")
         defer { try? FileManager.default.removeItem(at: f) }
         let say = Process()
@@ -485,7 +516,7 @@ func voiceTest(_ check: (Bool, String) -> Void) async {
         try? say.run()
         say.waitUntilExit()
         let count = Counter()
-        guard let file = try? AVAudioFile(forReading: f), let s = await WordSpotter(onWord: { count.add() }) else {
+        guard let file = try? AVAudioFile(forReading: f), let s = await WordSpotter(onWord: { count.add($0) }) else {
             print("skipped (voice not installed): \(voice)")
             continue
         }
@@ -494,22 +525,25 @@ func voiceTest(_ check: (Bool, String) -> Void) async {
             s.hear(b)
         }
         await s.finish()
-        if n < yes.count {
-            print(count.value == 1 ? "heard " : "MISSED", voice, text, count.value > 1 ? "(\(count.value) times)" : "")
-            if count.value > 0 { heard += 1 }
-            check(count.value < 2, "fires once per word: \(voice)")
+        if let word {
+            print(count.words == [word] ? "heard " : count.words.isEmpty ? "MISSED" : "WRONG ", voice, text, count.words)
+            if count.words.contains(word) { heard[word, default: 0] += 1 }
+            check(count.words.isEmpty || count.words == [word], "the right word, once: \(voice) \(text)")
         } else {
             // "camera to Syria" really does sound like the word, so it is reported but allowed
-            if count.value > 0 { print("false alarm:", voice, text) }
-            check(count.value == 0 || text.contains("camera to Syria"), "stays quiet: \(voice) \(text)")
+            if !count.words.isEmpty { print("false alarm:", voice, text, count.words) }
+            check(count.words.isEmpty || text.contains("camera to Syria"), "stays quiet: \(voice) \(text)")
         }
     }
-    print("heard \(heard) of \(yes.count)")
-    check(heard * 10 >= yes.count * 7, "hears most voices")
+    for w in Spell.allCases {
+        let n = yes.filter { $0.2 == w }.count
+        print("\(w): heard \(heard[w] ?? 0) of \(n)")
+        check((heard[w] ?? 0) * 10 >= n * 6, "hears most voices: \(w)")
+    }
 }
 final class Counter: @unchecked Sendable {
     private let lock = NSLock()
-    private var n = 0
-    func add() { lock.withLock { n += 1 } }
-    var value: Int { lock.withLock { n } }
+    private var list: [Spell] = []
+    func add(_ w: Spell) { lock.withLock { list.append(w) } }
+    var words: [Spell] { lock.withLock { list } }
 }

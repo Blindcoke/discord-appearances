@@ -22,7 +22,9 @@ func fitFill(_ i: CIImage) -> CIImage {
         .cropped(to: full)
 }
 
-private struct Uniforms { var time, env, env2, flags, head, headR, eyeL, eyeR, shapeL, shapeR, skin, light, power, ball: SIMD4<Float> }
+private struct Uniforms {
+    var time, env, env2, flags, head, headR, eyeL, eyeR, shapeL, shapeR, skin, light, power, ball, spell, view: SIMD4<Float>
+}
 
 /// A shape in GPU memory.
 struct Mesh {
@@ -57,8 +59,8 @@ final class Effect {
     private(set) var retargetedAt: Double?
     let tracker = FaceTracker(), hands = HandTracker()
     private var signs = SignReader()
-    private var burstAt: Double?, returning = false, flamesAt: Double?, ballAge = 0.0, lastClock: Double?
-    private var ball = SIMD4<Float>.zero
+    private var burstAt: Double?, returning = false, spell: (kind: Power, at: Double)?, ballAge = 0.0, lastClock: Double?
+    private var ball = SIMD4<Float>.zero, focus: SIMD2<Float>?
     private(set) var gpuTime = 0.0, visionWait = 0.0  // seconds spent on the last frame
     private(set) var ballLevel = 0.0  // 0 no fireball, 1 full size
     private var flock = Flock()
@@ -223,7 +225,7 @@ final class Effect {
         retargetedAt = nil
         flock = Flock()
         burstAt = nil
-        flamesAt = nil
+        spell = nil
         ballLevel = 0
         hands.reset()
         signs = SignReader()
@@ -231,26 +233,27 @@ final class Effect {
 
     // MARK: Powers
 
-    enum Power { case crows, blackFlames }
-    static let vanish = 1.5, burstLength = vanish + (duration - 0.25) / 1.25, flameLength = 8.0
+    enum Power { case crows, blackFlames, redMoon, eyes }
+    static let vanish = 1.5, burstLength = vanish + (duration - 0.25) / 1.25
+    static let lengths: [Power: Double] = [.blackFlames: 8, .redMoon: 9, .eyes: 5.6]
     private var wantedPower: Power?
     /// Starts at the next frame, unless another one (or the entrance) is still playing.
     func cast(_ p: Power) { wantedPower = p }
-    var busy: Bool { burstAt != nil || flamesAt != nil }
+    var busy: Bool { burstAt != nil || spell != nil }
 
     /// Moves the powers forward and returns where the crow timeline is: backwards while you scatter, forwards while you return.
-    private func powers(_ t: Double, _ clock: Double, live: Bool) -> (t: Double, backwards: Bool, flames: Double) {
+    private func powers(_ t: Double, _ clock: Double, live: Bool) -> (t: Double, backwards: Bool) {
         let dt = min(0.1, max(0, clock - (lastClock ?? clock)))
         lastClock = clock
         if handSigns, live, signs.read(hands.hands, face: tracker.face, at: clock), wantedPower == nil { wantedPower = .crows }
         if let b = burstAt, clock - b >= Effect.burstLength { burstAt = nil }
-        if let f = flamesAt, clock - f >= Effect.flameLength { flamesAt = nil }
+        if let s = spell, clock - s.at >= Effect.lengths[s.kind]! { spell = nil }
         if !live || t < Effect.duration {
             burstAt = nil
-            flamesAt = nil
+            spell = nil
             ballLevel = 0
             wantedPower = nil
-            return (t, false, 0)
+            return (t, false)
         }
         if let w = wantedPower, !busy {
             if w == .crows {
@@ -259,7 +262,9 @@ final class Effect {
                 retargetedAt = nil
                 returning = false
             } else {
-                flamesAt = clock
+                spell = (w, clock)
+                focus = nil
+                if !costume { tracker.reset() }  // it has not been following the face
             }
         }
         wantedPower = nil
@@ -272,16 +277,17 @@ final class Effect {
         }
         ballAge += dt
         if let b = burstAt.map({ clock - $0 }) {
-            if b < Effect.vanish { return (4.7 - 4.45 * smooth(0, 1, b / Effect.vanish), true, 0) }
+            if b < Effect.vanish { return (4.7 - 4.45 * smooth(0, 1, b / Effect.vanish), true) }
             if !returning {
                 returning = true
                 retargetedAt = nil
             }
-            return (0.25 + (b - Effect.vanish) * 1.25, false, 0)
+            return (0.25 + (b - Effect.vanish) * 1.25, false)
         }
-        let f = flamesAt.map { clock - $0 } ?? 0
-        return (t, false, smooth(0.35, 2.0, f) * (1 - smooth(6.4, Effect.flameLength, f)))
+        return (t, false)
     }
+    /// Seconds since a spoken power began, nil if it is not playing.
+    private func since(_ p: Power, _ clock: Double) -> Double? { spell.flatMap { $0.kind == p ? clock - $0.at : nil } }
     /// Give GPU caches back once the entrance is over.
     func release() {
         vision.wait()
@@ -339,9 +345,14 @@ final class Effect {
         let asked = CACurrentMediaTime()
         vision.wait()
         visionWait = CACurrentMediaTime() - asked
-        let (moved, backwards, flames) = powers(t, clock, live: input != nil)
-        let flaming = flamesAt != nil
-        let power = flaming || ballLevel > 0
+        let (moved, backwards) = powers(t, clock, live: input != nil)
+        let flamesFor = since(.blackFlames, clock)
+        let moonFor = since(.redMoon, clock)
+        let eyesFor = since(.eyes, clock)
+        let flames = flamesFor.map { smooth(0.35, 2.0, $0) * (1 - smooth(6.4, 8, $0)) } ?? 0
+        let casting = spell != nil
+        let follow = costume || moonFor != nil || eyesFor != nil  // needs the face
+        let power = casting || ballLevel > 0
         let intro = moved < Effect.duration || input == nil
         let t = input == nil ? min(moved, 1) : moved
         var live = input
@@ -354,7 +365,7 @@ final class Effect {
         var m = given
         var f = tracker.face
         var fingers: [Hand.Bone] = []
-        let needMask = given == nil && (costume || t < 4.75 || flaming)
+        let needMask = given == nil && (costume || t < 4.75 || casting)
         if live != nil, costume || needMask || power {
             // Vision studies the newest frame while the GPU draws the one before it: 33 ms of delay, but always aligned.
             let newest = live!
@@ -362,7 +373,7 @@ final class Effect {
             func look() {
                 pendingLive = newest
                 if needMask { q.async(group: vision) { [self] in pendingMask = mask(newest) } }
-                if costume { q.async(group: vision) { [self] in tracker.update(newest) } }
+                if follow { q.async(group: vision) { [self] in tracker.update(newest) } }
                 if handSigns, !intro { q.async(group: vision) { [self] in hands.update(newest) } }
             }
             if pendingLive == nil || (needMask && pendingMask == nil) {
@@ -394,7 +405,22 @@ final class Effect {
         let gen = smooth(0.1, 0.8, t) * (1 - smooth(2.9, 4.1, t))
         let burst = smooth(2.0, 2.5, t) * (1 - smooth(3.2, 4.5, t))
         let idle = clock.truncatingRemainder(dividingBy: 11)
-        let spun = flamesAt.map { smooth(0, 6.5, clock - $0) * 8 * .pi } ?? 0
+        let spun =
+            flamesFor.map { smooth(0, 6.5, $0) * 8 * .pi } ?? moonFor.map { smooth(0, 7.5, $0) * 8 * .pi } ?? eyesFor.map {
+                smooth(0.2, 2.7, $0) * 10 * .pi
+            } ?? 0
+        // Sharingan: push in on the eyes, hold, pull back
+        let push = eyesFor.map { smooth(0.15, 0.75, $0) * (1 - smooth(4.8, 5.5, $0)) } ?? 0
+        let speed =
+            eyesFor.map { smooth(0.15, 0.4, $0) * (1 - smooth(0.5, 0.8, $0)) + smooth(4.8, 5.1, $0) * (1 - smooth(5.2, 5.5, $0)) } ?? 0
+        focus = focus.map { $0 + (f.centre - $0) * 0.2 } ?? (f.confidence > 0.2 ? f.centre : nil)  // steadier than the tracker
+        let near = Double(f.confidence) * push
+        let zoom = 1 + (max(1.5, min(3.6, 0.58 / Double(f.scale))) - 1) * near + 0.05 * near * sin(clock * 0.9)
+        let aim = focus ?? SIMD2(0.889, 0.5)
+        func look(_ c: Float, _ size: Float) -> Float {  // stay inside the picture
+            let half = Float(0.5 / zoom)
+            return max(half, min(1 - half, 0.5 + (c / size - 0.5) * Float(near)))
+        }
         let spin = t < 4.5 ? -pow(4.5 - t, 2) * 1.5 : -smooth(0, 1.6, idle) * 2 * .pi - spun
         let red = SIMD3<Float>(1.0, 0.15, 0.085)
         let light = simd_mix(SIMD3(0.42, 0.42, 0.46), red, SIMD3(repeating: plate == nil ? Float(1 - smooth(2.9, 3.9, t)) : Float(gen)))
@@ -404,7 +430,7 @@ final class Effect {
             env: SIMD4(
                 Float(gen), Float(smooth(0.8, 1.9, t) * (1 - smooth(2.8, 4.2, t))),
                 live == nil ? 0 : Float(plate == nil ? smooth(2.8, 3.9, t) : smooth(2.6, 3.7, t)),
-                Float(0.10 + burst + (flaming ? 0.25 * flames : 0))),
+                Float(0.10 + burst + 0.25 * flames + (moonFor == nil ? 0 : 0.3) + 0.2 * push)),
             env2: SIMD4(
                 Float(smooth(0, 0.6, t) * (1 - smooth(3.3, 4.7, t))) * (plate == nil ? 0.6 : 1), Float(1 - smooth(2.8, 3.3, t)),
                 Float(spin), f.sway),
@@ -413,8 +439,12 @@ final class Effect {
             eyeR: f.eyeR, shapeL: f.shapeL, shapeR: f.shapeR, skin: skin,
             light: SIMD4(light, plate == nil ? Float(1 - smooth(2.9, 3.9, t)) : 0.35 + 0.65 * Float(gen)),
             power: SIMD4(
-                Float(flames), flamesAt.map { Float(clock - $0) } ?? 0, intro ? 0 : Float(smooth(0, 1, ballLevel)), fingers.isEmpty ? 0 : 1),
-            ball: SIMD4(ball.x, ball.y, ball.z * (0.22 + 0.66 * Float(smooth(0, 1, ballLevel))), Float(ballAge)))
+                Float(flames), Float(flamesFor ?? 0), intro ? 0 : Float(smooth(0, 1, ballLevel)), fingers.isEmpty ? 0 : 1),
+            ball: SIMD4(ball.x, ball.y, ball.z * (0.22 + 0.66 * Float(smooth(0, 1, ballLevel))), Float(ballAge)),
+            spell: SIMD4(
+                Float(moonFor.map { 2.3 * pow(smooth(0.35, 1.9, $0), 1.5) * (1 - smooth(7.7, 8.9, $0)) } ?? 0), Float(moonFor ?? 0),
+                Float(push), Float(eyesFor.map { smooth(2.5, 3.0, $0) } ?? 0)),
+            view: SIMD4(look(aim.x, 1.77777778), look(aim.y, 1), Float(1 / zoom), Float(speed * Double(f.confidence))))
         let ub = MemoryLayout<Uniforms>.stride
         func pass(_ targets: [(MTLTexture, MTLTexture?)], clear: Bool, depth z: Bool = false, _ body: (MTLRenderCommandEncoder) -> Void) {
             let d = MTLRenderPassDescriptor()
@@ -561,7 +591,8 @@ final class Effect {
                 quad(blackT, blackP, [softT])
             }
             if ballLevel > 0 { quad(fireT, ballP, []) }
-            quad(out, powerP, [dressT, dressM, blackT, fireT])
+            if moonFor != nil { quad(skyT, skyP, []) }
+            quad(out, powerP, [dressT, dressM, blackT, fireT, skyT])
         }
         cb.commit()
         cb.waitUntilCompleted()

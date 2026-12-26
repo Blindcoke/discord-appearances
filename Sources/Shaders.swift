@@ -4,11 +4,12 @@ let shaderSource = """
     constant float ASPECT = 1.77777778, CAM = 3.2;
     struct Vtx { float4 pos, nrm, uv; };
     struct Inst { float4 pos, fwd, up, misc; };           // pos.w scale, fwd.w flap phase, up.w flap strength, misc: alpha, seed, isFeather, -
-    struct U { float4 time, env, env2, flags, head, headR, eyeL, eyeR, eyeLs, eyeRs, skin, light, power, ball; };
+    struct U { float4 time, env, env2, flags, head, headR, eyeL, eyeR, eyeLs, eyeRs, skin, light, power, ball, spell, view; };
     // time: t, clock, reveal, bodyLight | env: genjutsu, smoke, bgMix, eyeGlow | env2: vignette, ember, spin, layer | flags: hasPlate, costume, hasMask, intro
     // head: centre xy (frame heights, y up), scale, roll | headR: yaw, pitch, confidence, body roll | eye: centre xy, half width, angle | eyes: open up, open down, iris xy
 
     // power: black flames, their clock, fireball, hands visible | ball: centre xy, radius, seconds alight
+    // spell: red moon world radius, its clock, eye close-up, Mangekyo | view: centre xy, 1/zoom, push speed
 
     float hash(float2 p){ p=fract(p*float2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
     float vnoise(float2 p){ float2 i=floor(p),f=fract(p); f=f*f*(3-2*f); return mix(mix(hash(i),hash(i+float2(1,0)),f.x),mix(hash(i+float2(0,1)),hash(i+1),f.x),f.y); }
@@ -207,14 +208,34 @@ let shaderSource = """
         float2 at=float2(r.x*1.3+sin(k*7+id)*.16*k+r.x*1.2*k,-.2+r.y+k*(2.2+1.6*r.y)); float2 v=normalize(float2(r.x*1.2+cos(k*7+id)*.5,2.4)); float2 d=q-at; float al=dot(d,v), ac=dot(d,float2(-v.y,v.x)); float sz=.020*(1-k)+.005;
         c+=float3(3.2,1.25,.28)*exp(-(ac*ac)/(sz*sz)-(al*al)/(sz*sz*9))*(1-k)*smoothstep(0.,.08,k); }
       return float4(c,a)*smoothstep(0.,.25,P); }
+    // Itachi's Mangekyo: three curved blades around a red centre
+    float3 mangekyo(float2 q, float spin, float glow){ float r=length(q), a=atan2(q.y,q.x)+spin; float3 c=mix(float3(.98,.05,.03),float3(.52,.0,.012),smoothstep(.15,1.,r)); c*=.88+.20*vnoise(float2(a*9,r*2.));
+      float twist=a+1.55*pow(saturate((r-.12)/.8),.8), w=abs(fract(twist/2.0943951)-.5)*2.; float arm=mix(.80,.04,smoothstep(.16,.86,r)); float aa=.05/max(r,.12); float k=smoothstep(1-arm-aa,1-arm+aa,w)*smoothstep(.93,.87,r)*smoothstep(.17,.21,r);
+      float disc=smoothstep(.36,.32,r)*smoothstep(.17,.21,r); k=max(k,disc); c=mix(c,float3(.012,0,0),k); c=mix(c,float3(.02,0,0),smoothstep(.86,.97,r)); return c*(1+glow*.7)+.26*smoothstep(.24,.10,length(q-float2(-.36,.42))); }
+    // The eyes again, at the zoomed-in resolution
+    float3 sharpEyes(float3 c, float2 p, constant U& u){ float K=smoothstep(.2,.7,u.headR.z); for(int i=0;i<2;i++){ float4 E=i==0?u.eyeL:u.eyeR, Es=i==0?u.eyeLs:u.eyeRs; if(E.z<=0) continue; float2 e=rot(p-E.xy,E.w)/E.z; if(abs(e.x)>1.2||abs(e.y)>1.2) continue;
+        float in_=eyeShape(e,Es)*smoothstep(.10,.25,Es.x+Es.y)*K, r; float2 iq=(e-Es.zw)/.47; r=length(iq); float M=u.spell.w; float pulse=exp(-pow((M-.5)*5.,2.)); iq*=1+.25*pulse; 
+        float3 white=mix(c,float3(lum(c))*float3(1.,.86,.84),.6); white=mix(white,float3(.60,.52,.51)*(.45+.6*u.skin.z),smoothstep(1.55,1.25,r)*.92); c=mix(c,white,in_*smoothstep(.95,1.1,r)); float3 s=mix(sharingan(iq,u.env2.z,.45,float3(0)),mangekyo(iq,u.env2.z*.6+u.time.y*.5,.45),smoothstep(.35,.65,M));
+        float lid=smoothstep(-.02,.24,Es.x*pow(saturate(1-e.x*e.x),.75)-e.y); s*=.5+.5*lid; s+=float3(1.,.25,.15)*pulse*.8; c=mix(c,s,in_*(1-smoothstep(.95,1.02,r))); } return c; }
+    float moonMarks(float2 q, float spin){ float r=length(q), k=smoothstep(.016,.004,abs(r-.60)); k=max(k,smoothstep(.17,.155,r)); for(int i=0;i<3;i++){ float2 z=rot(q,spin+i*2.0943951); k=max(k,smoothstep(.125,.110,length(z-float2(.60,0)))); float an=atan2(z.y,z.x), tl=saturate(an/.85); if(an>0&&an<.85) k=max(k,1-smoothstep(.10*(1-tl),.10*(1-tl)+.018,abs(r-.60-.17*tl))); } return k; }
     float3 burn(float3 c, float v, float n, float aa){ // one layer of black fire over c
       float e=.5, body=smoothstep(e-aa,e+aa,v), halo=smoothstep(e-.42,e,v)*(1-body), rim=smoothstep(e-.01,e+.02,v)*smoothstep(e+.10,e+.015,v), veil=smoothstep(e+.08,e+.22,v)*smoothstep(e+.75,e+.25,v);
       c=mix(c,c*float3(.34,.14,.22),halo*.8)+float3(.26,.012,.075)*halo*halo*.45;
       float hot=smoothstep(.36,.68,n); float3 k=float3(.006,.003,.009)+float3(.085,.007,.040)*veil*smoothstep(.46,.72,n)+(float3(.55,.025,.13)+float3(.42,.22,.26)*hot*hot)*rim*(.12+.88*hot); return mix(c,k,body*.99); }
-    fragment float4 powerFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> scene [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> black [[texture(2)]], texture2d<float> fire [[texture(3)]]){
-      float2 uv=in.uv, p=uv*float2(ASPECT,1); float A=u.power.x, P=u.power.z, T=u.time.y; float2 at=uv; float2 q=(p-u.ball.xy)/max(u.ball.z,.001);
+    fragment float4 powerFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> scene [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> black [[texture(2)]], texture2d<float> fire [[texture(3)]], texture2d<float> sky [[texture(4)]]){
+      float2 uv=u.view.xy+(in.uv-.5)*u.view.z, p=uv*float2(ASPECT,1); float A=u.power.x, P=u.power.z, T=u.time.y; float2 at=uv; float2 q=(p-u.ball.xy)/max(u.ball.z,.001);
       if(P>.001){ float hot=P*exp(-q.x*q.x*.55)*smoothstep(-.8,.6,q.y)*smoothstep(5.,1.,q.y); at+=hot*.0050*(float2(vnoise(p*34.-float2(0,T*7.)),vnoise(p*34.+float2(9,-T*7.)))-.5); } // hot air shimmers
-      float3 c=scene.sample(smp,at).rgb; float m=smoothstep(.25,.75,mask.sample(smp,at).r);
+      float3 c=scene.sample(smp,at).rgb; float m=smoothstep(.25,.75,mask.sample(smp,at).r); float Z=u.spell.z;
+      if(Z>.001){ if(u.view.w>.01){ float3 b=0; float j=hash(in.uv*713.); for(int i=0;i<14;i++) b+=scene.sample(smp,u.view.xy+(at-u.view.xy)*(1-.021*(i+j)*u.view.w)).rgb; c=b/14.; } // rushing in
+        else { float2 o=float2(.0011,0); float3 b=(scene.sample(smp,at+o).rgb+scene.sample(smp,at-o).rgb+scene.sample(smp,at+o.yx*1.78).rgb+scene.sample(smp,at-o.yx*1.78).rgb)*.25; c+=(c-b)*.55*Z; } }
+      if(u.spell.x>.001){ float R=u.spell.x; float2 o=u.headR.z>.1?u.head.xy:float2(ASPECT*.5,.6); float d=length(p-o)+.07*(fbm((p-o)*5.+T*.6,4)-.47); float w=smoothstep(R,R-.035,d), band=exp(-abs(d-R)*20.);
+        float2 mc=float2(.5,.63); float3 s=sky.sample(smp,mc+(uv-mc)/1.5).rgb; float2 mq=(p-float2(ASPECT*.5,.63))/(.315*1.5); float marks=length(mq)<1.?moonMarks(mq,-u.spell.y*.55)*smoothstep(1.6,3.,u.spell.y):0.; s=mix(s,float3(.05,.0,.006),marks*.86);
+        float g=lum(c), l1=mask.sample(smp,uv+float2(.006,0)).r, l2=mask.sample(smp,uv-float2(.006,0)).r, l3=mask.sample(smp,uv+float2(0,.010)).r; float rim=saturate(m*3-l1-l2-l3), wide=0; for(int i=1;i<=6;i++) wide+=saturate(m-mask.sample(smp,uv+float2(0,.008*i)).r)*(1-i/7.)*.28;
+        float3 me=mix(c,float3(g)*float3(1.05,.50,.46),.62*(1-smoothstep(.12,.40,c.r-max(c.g,c.b)*1.5))); me=me*(.40+.75*smoothstep(.0,.75,g))+float3(1.,.17,.08)*(rim*.85+wide*.35);
+        me=mix(me,c,.55*exp(-pow(length((p-o)*float2(.8,1.5))/max(u.head.z*1.1,.01),2.))); c=mix(c,mix(s,me,m),w); c=mix(c,1-c,saturate(band*1.1)*.85)+float3(1.,.10,.05)*band*.75; c*=1-.45*w*smoothstep(.45,1.1,length((uv-.5)*float2(1.3,1.1))); }
+      if(Z>.001){ c=sharpEyes(c,p,u); float2 v=(in.uv-.5)*float2(ASPECT,1); float g=lum(c); float ex=0; for(int i=0;i<2;i++){ float4 E=i==0?u.eyeL:u.eyeR; if(E.z>0){ float2 e=(p-E.xy)/E.z; ex+=exp(-dot(e,e)*.45); } } ex=saturate(ex)*u.headR.z;
+        float3 cold=mix(float3(g),c,.45)*float3(.62,.40,.42); c=mix(c,mix(cold,c,ex),Z*.85); c+=float3(1.,.04,.02)*ex*(1-saturate(lum(c)*1.5))*.10*Z; c+=float3(1.,.12,.08)*exp(-pow((u.spell.w-.5)*6.,2.))*.22*Z*step(.01,u.spell.w)*step(u.spell.w,.99);
+        c*=1-.75*Z*smoothstep(.45,1.05,length(v*float2(.9,1.25))); float bar=.115*smoothstep(.2,1.,Z); c*=smoothstep(bar-.002,bar+.002,min(in.uv.y,1-in.uv.y)); }
       if(A>.001){ float4 b=black.sample(smp,uv); float d=saturate(A*1.6); float g=lum(c);
         float3 bg=mix(c,float3(.62,.055,.095)*pow(g,1.25)+float3(.022,.0,.006),.86*d), me=mix(c,c*float3(.80,.55,.62),d);
         float edge=saturate(m*3-mask.sample(smp,uv+float2(.004,0)).r-mask.sample(smp,uv-float2(.004,0)).r-mask.sample(smp,uv+float2(0,.007)).r); me+=float3(.75,.06,.20)*edge*d*.55;
@@ -226,7 +247,7 @@ let shaderSource = """
       if(P>.001){ float fl=P*(.86+.22*vnoise(float2(T*9,3))+.08*sin(T*31)); float r=length(q*float2(1,.86)-float2(0,.3)); 
         c*=1-.34*P; c+=c*float3(1.75,.62,.12)*fl*(1.25/(1+r*r*.42))*mix(.55,1.,m); c+=float3(1.,.27,.03)*fl*(exp(-r*1.5)*.34+exp(-r*.55)*.06);
         float4 f=fire.sample(smp,uv); c=c*(1-f.a*.96)+f.rgb; }
-      if(P>.001||A>.001){ float3 o=max(c-.78,0.); c=min(c,.78)+.22*(1-exp(-o/.22)); }
+      if(P>.001||A>.001||u.spell.x>.001||Z>.001){ float3 o=max(c-.78,0.); c=min(c,.78)+.22*(1-exp(-o/.22)); }
       return float4(saturate(c),1); }
 
     // ---------- final composite ----------

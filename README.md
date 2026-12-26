@@ -10,29 +10,31 @@ Turn on your camera in Discord and arrive like Itachi: 3D crows swarm in under a
 
 ## Powers
 
-![Fireball and Amaterasu](docs/powers.png)
+![Fireball, Amaterasu, Tsukuyomi and Sharingan](docs/powers.png)
 
 | Do this | What happens |
 |---|---|
 | Hold **two fingers up, together**, near your face (about half a second) | You scatter into crows, then return |
 | Hold an **open palm** still, facing the camera | A fireball grows in your hand and follows it. Close or lower your hand to put it out |
 | Say **"Amaterasu"** (macOS 26 or later) | Black flames for 8 seconds |
+| Say **"Tsukuyomi"** (macOS 26 or later) | Your room becomes the red moon world for 9 seconds |
+| Say **"Sharingan"** (macOS 26 or later) | The camera rushes into your eyes, which turn into the Mangekyo |
 
-A peace sign, pointing, a fist or a wave does nothing. Crows and Amaterasu are also in the menu.
+A peace sign, pointing, a fist or a wave does nothing. One power plays at a time. All except the fireball are also in the menu.
 
 A macOS menu bar app. It passes your webcam through the effect and into the OBS Virtual Camera, which Discord uses as its camera. All processing is local.
 
 ## Setup (macOS 14+, Apple silicon, Xcode)
 
 1. `brew install --cask obs`, open OBS once and click **Start Virtual Camera**. Approve the camera extension in System Settings > General > Login Items & Extensions > Camera Extensions. Then **quit OBS**: it only needs to be installed, not running.
-2. `./build.sh`, then `open "build/Discord Appearances.app"` and allow camera and microphone access. The microphone is only for "Amaterasu"; you can say no.
+2. `./build.sh`, then `open "build/Discord Appearances.app"` and allow camera and microphone access. The microphone is only for the spoken powers; you can say no.
 3. Restart Discord and pick **OBS Virtual Camera** in Settings > Voice & Video.
 
 ## Menu (bird icon)
 
 - **Photograph Empty Room**: step out of view within 8 seconds. You then appear in your real room instead of in front of the red moon. Retake it if the camera moves.
 - **Itachi Look**: turns the costume on or off. It follows your head, turns with it, and blinks with you.
-- **Hand Signs** and **Say "Amaterasu"**: turn each one on or off.
+- **Hand Signs** and **Voice Spells**: turn each one on or off.
 - **Replay Entrance**, camera choice, **Start at Login**.
 
 ## Notes
@@ -43,7 +45,7 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
 - Builds are signed ad hoc, so macOS may ask for camera access again after a rebuild.
 
 - The microphone is open only while your camera is being watched, and works even if you are muted in Discord. Speech is recognised on this Mac by Apple's models and is not recorded. The Japanese model is downloaded once from Apple.
-- The word can be missed with some accents, and close sound-alikes ("camera to Syria") can set it off.
+- Words can be missed with some accents (Tsukuyomi most often), and close sound-alikes ("camera to Syria") can set it off.
 
 ## Design notes
 

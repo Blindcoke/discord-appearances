@@ -300,5 +300,15 @@ func renderPowers(to dir: String) {
     let a = play(8.2, [0.5, 1.0, 1.4, 2.0, 3.0, 4.0, 5.5, 7.0, 8.1]) { _ in me }
     save(fx, grid(a, 3), "\(dir)/flames.png")
     save(fx, a[4], "\(dir)/amaterasu.png")
-    save(fx, grid([b[4], a[4]], 2), "\(dir)/powers.png")
+    _ = play(1, []) { _ in me }
+    fx.cast(.redMoon)
+    let m = play(9.2, [0.3, 0.8, 1.1, 1.4, 2.2, 3.5, 5.5, 7.9, 8.4]) { _ in me }
+    save(fx, grid(m, 3), "\(dir)/moons.png")
+    save(fx, m[6], "\(dir)/tsukuyomi.png")
+    fx.cast(.eyes)
+    let e = play(5.8, [0.3, 0.5, 1.0, 1.8, 2.75, 3.4, 4.5, 5.1, 5.7]) { _ in me }
+    save(fx, grid(e, 3), "\(dir)/eyes.png")
+    save(fx, e[2], "\(dir)/sharingan.png")
+    save(fx, e[5], "\(dir)/mangekyo.png")
+    save(fx, grid([b[4], a[4], m[6], e[5]], 2), "\(dir)/powers.png")
 }
