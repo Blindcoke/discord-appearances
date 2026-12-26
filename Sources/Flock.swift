@@ -79,7 +79,7 @@ struct Flock {
 
     enum Layer: Int { case back, front, near }
     /// Layer 0 is behind the person, 1 in front, 2 close to the lens (drawn out of focus).
-    func birds(_ t: Float, layerTime lt: Float) -> [[Inst]] {
+    func birds(_ t: Float, layerTime lt: Float, backwards: Bool = false) -> [[Inst]] {
         var out: [[Inst]] = [[], [], []]
         for b in birds where t > b.delay {
             let p = place(b, t)
@@ -87,7 +87,7 @@ struct Flock {
             let z = place(b, lt).z
             let w = (3.2 - p.z) / 3.2
             if p.z > 2.95 || abs(p.x) > 1.78 * w + b.size || abs(p.y) > w + b.size { continue }
-            var v = q - p
+            var v = backwards ? p - q : q - p  // always beak first
             let sp = simd_length(v) / 0.02
             v = sp > 0.05 ? v / (sp * 0.02) : SIMD3(1, 0, 0)
             let settled = t < b.leave ? ease((t - b.delay) / b.dur * 3 - 2) : 0

@@ -4,9 +4,11 @@ let shaderSource = """
     constant float ASPECT = 1.77777778, CAM = 3.2;
     struct Vtx { float4 pos, nrm, uv; };
     struct Inst { float4 pos, fwd, up, misc; };           // pos.w scale, fwd.w flap phase, up.w flap strength, misc: alpha, seed, isFeather, -
-    struct U { float4 time, env, env2, flags, head, headR, eyeL, eyeR, eyeLs, eyeRs, skin, light; };
+    struct U { float4 time, env, env2, flags, head, headR, eyeL, eyeR, eyeLs, eyeRs, skin, light, power, ball; };
     // time: t, clock, reveal, bodyLight | env: genjutsu, smoke, bgMix, eyeGlow | env2: vignette, ember, spin, layer | flags: hasPlate, costume, hasMask, intro
     // head: centre xy (frame heights, y up), scale, roll | headR: yaw, pitch, confidence, body roll | eye: centre xy, half width, angle | eyes: open up, open down, iris xy
+
+    // power: black flames, their clock, fireball, hands visible | ball: centre xy, radius, seconds alight
 
     float hash(float2 p){ p=fract(p*float2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
     float vnoise(float2 p){ float2 i=floor(p),f=fract(p); f=f*f*(3-2*f); return mix(mix(hash(i),hash(i+float2(1,0)),f.x),mix(hash(i+float2(0,1)),hash(i+1),f.x),f.y); }
@@ -88,7 +90,7 @@ let shaderSource = """
         float an=atan2(rot(q,a).y,rot(q,a).x); float tl=saturate(an/.85); if(an>0&&an<.85){ float rr=.60+.17*tl; k=max(k,1-smoothstep(.10*(1-tl),.10*(1-tl)+.055,abs(r-rr))); } }
       c=mix(c,float3(.012,0,0),k); c*=1+glow*.9; float hl=smoothstep(.62,.95,lum(live)); return c+hl*.8+.30*smoothstep(.26,.10,length(q-float2(-.34,.40))); }
 
-    fragment PO dressFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> live [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> cloud [[texture(2)]]){
+    fragment PO dressFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> live [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> cloud [[texture(2)]], texture2d<float> handT [[texture(3)]]){
       float3 L=live.sample(smp,in.uv).rgb; float raw=u.flags.z>0?mask.sample(smp,in.uv).r:0.; float m=smoothstep(.25,.72,raw); float K=u.headR.z*u.flags.y; PO o; if(K<.01){ o.c=float4(L,1); o.m=m; return o; }
       float2 p=in.uv*float2(ASPECT,1); float S=u.head.z; float2 q=rot(p-u.head.xy,u.head.w)/S; float yaw=u.headR.x; 
       float2 neck=u.head.xy+rot(float2(-sin(yaw)*.75,-2.35),-u.head.w)*S; float2 b=rot(p-neck,u.headR.w)/S; b.y-=2.35; // body frame: x=0 spine, chin about -1.9
@@ -127,7 +129,7 @@ let shaderSource = """
       float band=smoothstep(.13+.05*h,.10+.05*h,abs(cx)-O); kc=mix(kc,float3(.50,.022,.030)*amb*(.65+.5*h),band); kc*=1-.6*smoothstep(.03,.0,abs(abs(cx)-O-.13-.05*h)); kc+=.10*amb*smoothstep(.05,.0,abs(y-top+.03));
       float sh=smoothstep(.0,-.45,abs(cx)-O-.0)*0+smoothstep(.22,.0,O-abs(cx))*step(abs(cx),O)*smoothstep(-3.1,-2.8,y)*smoothstep(top+.12,top-.2,y); c*=1-.5*sh*K*m;  // shadow on neck and jaw
       float throat=step(abs(cx),O)*smoothstep(-2.25,-2.4,y)*smoothstep(-3.1,-3.0,y); c=mix(c,float3(.035,.010,.014)*amb*2.,throat*K*(1-isSkin*.9));
-      c=mix(c,kc,col*K); o.c=float4(c,1); o.m=max(m,max(ck,max(col,inside))*K); return o; }
+      c=mix(c,kc,col*K); if(u.power.w>0) c=mix(c,L,handT.sample(smp,in.uv).r); o.c=float4(c,1); o.m=max(m,max(ck,max(col,inside))*K); return o; }
 
     // wig and headband: strips around a head ellipsoid, in eye-distance units with the eyes at z=0
     struct HV { float4 p [[position]]; float3 n, t; float4 uv; float kind; float z; float keep; };
@@ -157,10 +159,75 @@ let shaderSource = """
       else { float4 t=plate.sample(smp,float2(in.uv.x,in.uv.y*.5+.5)); float nh=saturate(dot(N,normalize(Lk+float3(0,0,1)))); float refl=.5+.5*sin(N.x*5.5+N.y*7+1.2); c=t.rgb*(.30+.55*saturate(dot(N,Lk))+.35*refl)*(.35+.85*amb)+float3(.9,.95,1.)*pow(nh,46.)*.38*t.r; c+=float3(.35,.03,.02)*u.env.x*pow(1-N.z,2.)*2; a=t.a; }
       a*=in.keep; if(a<.02) discard_fragment(); return {float4(c*a,a),float4(a)}; }
 
-    fragment PO headFS(HV in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> plate [[texture(0)]]){ return shadeHead(in,u,plate); }
+    // The wearer's real hand, from tracked joints: it belongs in front of the wig and cloak.
+    struct Bone { float4 ends, radius; };
+    fragment float4 handFS(FS in [[stage_in]], constant U& u [[buffer(0)]], constant Bone* B [[buffer(1)]], constant int& n [[buffer(2)]], texture2d<float> live [[texture(0)]]){
+      float2 p=in.uv*float2(ASPECT,1); float d=1, arm=0; for(int i=0;i<n;i++){ float2 a=B[i].ends.xy, ab=B[i].ends.zw-a; float h=saturate(dot(p-a,ab)/max(dot(ab,ab),1e-6)); float e=length(p-a-ab*h)-mix(B[i].radius.x,B[i].radius.y,h); if(e<d){ d=e; arm=B[i].radius.z*smoothstep(.0,.25,h); } }
+      float k=smoothstep(.003,-.003,d); if(k>0&&u.skin.w>.5){ float3 L=live.sample(smp,in.uv).rgb; k*=mix(1.,smoothstep(.20,.10,length(float2(L.r-L.g,L.g-L.b)-u.skin.xy)),max(arm,smoothstep(-.016,-.004,d))); } return k; }
+    float behindHand(float4 pos, constant U& u, texture2d<float> t){ return u.power.w>0?t.sample(smp,pos.xy/float2(1920,1080)).r:0.; }
+
+    fragment PO headFS(HV in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> plate [[texture(0)]], texture2d<float> handT [[texture(1)]]){ in.keep*=1-behindHand(in.p,u,handT); return shadeHead(in,u,plate); }
     // Hairs are blended instead of dithered, so tips thin out smoothly.
     struct SO { float4 c [[color(0)]]; float4 m [[color(1)]]; };
-    fragment SO strandFS(HV in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> plate [[texture(0)]]){ float k=in.keep; if(k<.03) discard_fragment(); HV h=in; h.keep=1; PO o=shadeHead(h,u,plate); return {float4(o.c.rgb,k),float4(1,1,1,k)}; }
+    fragment SO strandFS(HV in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> plate [[texture(0)]], texture2d<float> handT [[texture(1)]]){ float k=in.keep*(1-behindHand(in.p,u,handT)); if(k<.03) discard_fragment(); HV h=in; h.keep=1; PO o=shadeHead(h,u,plate); return {float4(o.c.rgb,k),float4(1,1,1,k)}; }
+
+    // ---------- powers ----------
+    float h31(float3 p){ p=fract(p*.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+p.y)*p.z); }
+    float n3(float3 p){ float3 i=floor(p), f=fract(p); f=f*f*f*(f*(f*6-15)+10); float2 e=float2(0,1);
+      return mix(mix(mix(h31(i),h31(i+e.yxx),f.x),mix(h31(i+e.xyx),h31(i+e.yyx),f.x),f.y),mix(mix(h31(i+e.xxy),h31(i+e.yxy),f.x),mix(h31(i+e.xyy),h31(i+e.yyy),f.x),f.y),f.z); }
+    float fbm3(float3 p,int n){ float s=0,a=.5; for(int i=0;i<n;i++){ s+=a*n3(p); p=p.yzx*2.03+11.7; a*=.5; } return s; }
+    // How far black fire reaches: v > .5 is burning. y is height over the root, tall the reach of an average tongue.
+    float tongues(float2 p, float y, float tall, float T, float seed, thread float& detail){ float h=max(y,0.)/max(tall,.02); detail=.5; if(h>2.3) return -1; // above every tongue
+      float2 sway=float2(fbm(float2(p.x*2.3+seed,y*2.0-T*.9),3)-.47,fbm(float2(p.x*3.1-seed,y*2.6-T*1.3+9.),3)-.47); float x=p.x+sway.x*(.10+.22*h)*(.35+.65*saturate(h));
+      float a=fbm(float2(x*5.2+seed,y*1.25-T*1.05),3), b=fbm(float2(x*13.+seed*3.,y*2.9-T*2.1)+sway*3.,4), c=fbm(float2(x*31.,y*7.5-T*3.6)+sway*6.,3); detail=b*.6+c*.5;
+      float n=(a-.44)*2.3+(b-.47)*1.25+(c-.44)*.42; return .5+n*(.35+.75*saturate(h*1.3))+.46-.62*h-.16*h*h; }
+    // Black flames as height fields (r behind the person, g in front); edges are cut at full resolution later.
+    fragment float4 blackFireFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> soft [[texture(0)]]){
+      float2 p=(in.uv-float2(.5,0))*float2(ASPECT,1); float A=u.power.x, T=u.power.y, side=abs(p.x)/(ASPECT*.5), d1, d2, d3;
+      float back=tongues(p,p.y,A*(.34+.42*side*side),T,3.1,d1)-(1-saturate(A*3.));
+      // fire climbing off the shoulders and head
+      float wob=(d1-.5)*.10; float s=0; for(int i=0;i<=5;i++) s=max(s,soft.sample(smp,in.uv-float2(wob*i*.35,.034*i)).r*(1-.13*i));
+      float up=s<.02?-1.:tongues(p,(1-s)*.36,.20*A+.02,T*1.1,8.4,d3)-(1-saturate(A*2.))-smoothstep(.12,.0,s); if(up>back){ back=up; d1=d3; }
+      float front=tongues(p*float2(1.15,1),p.y+.02,A*(.10+.22*pow(side,2.2)),T*1.12,17.7,d2)-(1-saturate(A*3.));
+      return float4(back,front,d1,d2); }
+    // Fireball: glowing gas marched front to back. Hot core, cooler folds, tongues torn off the top.
+    fragment float4 fireballFS(FS in [[stage_in]], constant U& u [[buffer(0)]]){
+      float2 q=(in.uv*float2(ASPECT,1)-u.ball.xy)/max(u.ball.z,.001); float T=u.ball.w, P=u.power.z; float3 c=0; float a=0;
+      if(abs(q.x)<1.9&&q.y>-1.5&&q.y<3.2){ const int N=28; float dz=2.6/N, jit=hash(in.uv*911.+fract(T)*17.);
+        for(int i=0;i<N&&a<.98;i++){ float z=1.3-(i+jit*.7)*dz; float3 x=float3(q,z); float up=max(0.,x.y); 
+          float bend=(n3(float3(x.y*1.3-T*2.2,4.,T*.4))-.5)*.75*up; float3 w=float3((x.x+bend)*(1+.42*up),x.y>0?x.y*.50:x.y,x.z*(1+.42*up)); float r=length(w); if(r>1.35) continue;
+          float an=T*1.9+2.6*(1-r); float3 k=float3(cos(an)*x.x+sin(an)*x.z,x.y,-sin(an)*x.x+cos(an)*x.z); k=mix(float3(x.x+bend,x.y,x.z),k,smoothstep(1.05,.3,r)*.8);
+          float3 m=float3(k.x,k.y*.72,k.z)*2.1-float3(0,T*2.6,0); m+=1.5*(float3(n3(m*.9+3),n3(m*.9+17),n3(m*.9+31))-.5); float n=fbm3(m*1.35,4); 
+          float d=saturate((1.02-r+(n-.50)*mix(.5,2.1,smoothstep(.35,1.1,r)))*2.6); d*=smoothstep(1.35,1.08,r)*smoothstep(1.9,1.6,abs(q.x)); if(d<=0) continue;
+          float fold=1-abs(2*fbm3(m*2.3+5,2)-.75)*1.7; float heat=saturate(.95-r*.78+(n-.46)*1.7+(fold-.62)*.42-.05*up)*smoothstep(0.,.35,d);
+          float3 e=float3(1.05,.10,.008)*smoothstep(.02,.38,heat)+float3(1.05,.52,.035)*smoothstep(.34,.70,heat)+float3(.75,.95,.50)*smoothstep(.66,1.05,heat);
+          float s=1-exp(-d*dz*(2.2+3.2*n)*2.1); c+=(1-a)*s*e*1.12; a+=(1-a)*s; } }
+      // sparks thrown upwards
+      for(int i=0;i<26;i++){ float id=i, life=.7+.7*hash(float2(id,2.1)), ph=T/life+hash(float2(id,7.7)); float k=fract(ph), g=floor(ph); float2 r=float2(hash(float2(id,g)),hash(float2(g,id+3.)))-.5;
+        float2 at=float2(r.x*1.3+sin(k*7+id)*.16*k+r.x*1.2*k,-.2+r.y+k*(2.2+1.6*r.y)); float2 v=normalize(float2(r.x*1.2+cos(k*7+id)*.5,2.4)); float2 d=q-at; float al=dot(d,v), ac=dot(d,float2(-v.y,v.x)); float sz=.020*(1-k)+.005;
+        c+=float3(3.2,1.25,.28)*exp(-(ac*ac)/(sz*sz)-(al*al)/(sz*sz*9))*(1-k)*smoothstep(0.,.08,k); }
+      return float4(c,a)*smoothstep(0.,.25,P); }
+    float3 burn(float3 c, float v, float n, float aa){ // one layer of black fire over c
+      float e=.5, body=smoothstep(e-aa,e+aa,v), halo=smoothstep(e-.42,e,v)*(1-body), rim=smoothstep(e-.01,e+.02,v)*smoothstep(e+.10,e+.015,v), veil=smoothstep(e+.08,e+.22,v)*smoothstep(e+.75,e+.25,v);
+      c=mix(c,c*float3(.34,.14,.22),halo*.8)+float3(.26,.012,.075)*halo*halo*.45;
+      float hot=smoothstep(.36,.68,n); float3 k=float3(.006,.003,.009)+float3(.085,.007,.040)*veil*smoothstep(.46,.72,n)+(float3(.55,.025,.13)+float3(.42,.22,.26)*hot*hot)*rim*(.12+.88*hot); return mix(c,k,body*.99); }
+    fragment float4 powerFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> scene [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> black [[texture(2)]], texture2d<float> fire [[texture(3)]]){
+      float2 uv=in.uv, p=uv*float2(ASPECT,1); float A=u.power.x, P=u.power.z, T=u.time.y; float2 at=uv; float2 q=(p-u.ball.xy)/max(u.ball.z,.001);
+      if(P>.001){ float hot=P*exp(-q.x*q.x*.55)*smoothstep(-.8,.6,q.y)*smoothstep(5.,1.,q.y); at+=hot*.0050*(float2(vnoise(p*34.-float2(0,T*7.)),vnoise(p*34.+float2(9,-T*7.)))-.5); } // hot air shimmers
+      float3 c=scene.sample(smp,at).rgb; float m=smoothstep(.25,.75,mask.sample(smp,at).r);
+      if(A>.001){ float4 b=black.sample(smp,uv); float d=saturate(A*1.6); float g=lum(c);
+        float3 bg=mix(c,float3(.62,.055,.095)*pow(g,1.25)+float3(.022,.0,.006),.86*d), me=mix(c,c*float3(.80,.55,.62),d);
+        float edge=saturate(m*3-mask.sample(smp,uv+float2(.004,0)).r-mask.sample(smp,uv-float2(.004,0)).r-mask.sample(smp,uv+float2(0,.007)).r); me+=float3(.75,.06,.20)*edge*d*.55;
+        float aa=fwidth(b.r)*.75+.008; bg=burn(bg,b.r,b.b,min(aa,.06)); c=mix(bg,me,m);
+        float glow=0; if(u.flags.y*u.headR.z>.1) for(int i=0;i<2;i++){ float4 E=i==0?u.eyeL:u.eyeR, Es=i==0?u.eyeLs:u.eyeRs; if(E.z>0){ float2 e=(p-E.xy)/E.z; float iris=smoothstep(.35,.75,length(e)); glow+=(exp(-dot(e,e)*.6)*.34*iris+exp(-abs(e.y)*9.-abs(e.x)*.6)*.30*iris)*smoothstep(.1,.25,Es.x+Es.y); } } c+=float3(1.,.04,.03)*glow*d;
+        c=burn(c,b.g,b.a,min(fwidth(b.g)*.75+.008,.06));
+        for(int i=0;i<40;i++){ float id=i, sp=.10+.16*hash(float2(id,1.7)), ph=T*sp+hash(float2(id,5.3)); float k=fract(ph), g2=floor(ph); float2 a=float2(hash(float2(id,g2+.5))*ASPECT+.05*sin(k*9+id),k*1.1-.05); float z=.0012+.0026*hash(float2(id,8.8)); float l=length((p-a)*float2(1,.7)); c=mix(c,i%3?float3(.01,.004,.01):float3(.95,.12,.25),smoothstep(z,z*.4,l)*(1-k)*d); }
+        c*=1-.42*d*smoothstep(.35,1.05,length((uv-.5)*float2(1.25,1.1))); }
+      if(P>.001){ float fl=P*(.86+.22*vnoise(float2(T*9,3))+.08*sin(T*31)); float r=length(q*float2(1,.86)-float2(0,.3)); 
+        c*=1-.34*P; c+=c*float3(1.75,.62,.12)*fl*(1.25/(1+r*r*.42))*mix(.55,1.,m); c+=float3(1.,.27,.03)*fl*(exp(-r*1.5)*.34+exp(-r*.55)*.06);
+        float4 f=fire.sample(smp,uv); c=c*(1-f.a*.96)+f.rgb; }
+      if(P>.001||A>.001){ float3 o=max(c-.78,0.); c=min(c,.78)+.22*(1-exp(-o/.22)); }
+      return float4(saturate(c),1); }
 
     // ---------- final composite ----------
     fragment float4 finalFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> dressed [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> bgT [[texture(2)]],

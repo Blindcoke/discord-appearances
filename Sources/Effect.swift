@@ -22,7 +22,7 @@ func fitFill(_ i: CIImage) -> CIImage {
         .cropped(to: full)
 }
 
-private struct Uniforms { var time, env, env2, flags, head, headR, eyeL, eyeR, shapeL, shapeR, skin, light: SIMD4<Float> }
+private struct Uniforms { var time, env, env2, flags, head, headR, eyeL, eyeR, shapeL, shapeR, skin, light, power, ball: SIMD4<Float> }
 
 /// A shape in GPU memory.
 struct Mesh {
@@ -53,16 +53,21 @@ struct Mesh {
 final class Effect {
     static let duration = 5.0, blurSteps = [2, 4, 2]  // back, front, near the lens
     let ci: CIContext
-    var costume = true
+    var costume = true, handSigns = true
     private(set) var retargetedAt: Double?
-    let tracker = FaceTracker()
+    let tracker = FaceTracker(), hands = HandTracker()
+    private var signs = SignReader()
+    private var burstAt: Double?, returning = false, flamesAt: Double?, ballAge = 0.0, lastClock: Double?
+    private var ball = SIMD4<Float>.zero
+    private(set) var gpuTime = 0.0, visionWait = 0.0  // seconds spent on the last frame
+    private(set) var ballLevel = 0.0  // 0 no fireball, 1 full size
     private var flock = Flock()
     private let dev: MTLDevice, queue: MTLCommandQueue
-    private let skyP, crowP, copyP, dressP, hideP, headP, strandP, finalP: MTLRenderPipelineState
+    private let skyP, crowP, copyP, dressP, hideP, headP, strandP, finalP, handP, blackP, ballP, powerP: MTLRenderPipelineState
     private let depthOn, depthOff: MTLDepthStencilState
     private let crow, plume, occluder, cap, band, hair, strands: Mesh, instances: MTLBuffer
     private let liveT, maskT, plateT, skyT, dressT, dressM, softT, softIn, tmp, nearBlur, msColor, msDress, msMask, depth, cloudT,
-        badgeT: MTLTexture
+        badgeT, handT, blackT, fireT: MTLTexture
     private let layers: [MTLTexture]
     private var outs: [MTLTexture] = [], turn = 0, frame = 0
     private let shrink: MPSImageBilinearScale
@@ -125,6 +130,10 @@ final class Effect {
         headP = pipe("headVS", "headFS", [c8, .r8Unorm], samples: 4, depth: true, cover: true)
         strandP = pipe("headVS", "strandFS", [c8, .r8Unorm], samples: 4, depth: true, over: true)
         finalP = pipe("fullVS", "finalFS", [c8])
+        handP = pipe("fullVS", "handFS", [.r8Unorm])
+        blackP = pipe("fullVS", "blackFireFS", [c16])
+        ballP = pipe("fullVS", "fireballFS", [c16])
+        powerP = pipe("fullVS", "powerFS", [c8])
         func ds(_ on: Bool) -> MTLDepthStencilState {
             let s = MTLDepthStencilDescriptor()
             s.depthCompareFunction = on ? .less : .always
@@ -178,6 +187,9 @@ final class Effect {
         softT = tex(.r8Unorm, 240, 135)
         softIn = tex(.r8Unorm, 240, 135)
         tmp = tex(c16)
+        handT = tex(.r8Unorm, 960, 540)
+        blackT = tex(c16, 960, 540)
+        fireT = tex(c16, 960, 540)
         nearBlur = tex(c16)
         layers = (0..<3).map { _ in tex(c16) }
         outs = [tex(c8), tex(c8), tex(c8)]
@@ -210,6 +222,65 @@ final class Effect {
         pendingLive = nil
         retargetedAt = nil
         flock = Flock()
+        burstAt = nil
+        flamesAt = nil
+        ballLevel = 0
+        hands.reset()
+        signs = SignReader()
+    }
+
+    // MARK: Powers
+
+    enum Power { case crows, blackFlames }
+    static let vanish = 1.5, burstLength = vanish + (duration - 0.25) / 1.25, flameLength = 8.0
+    private var wantedPower: Power?
+    /// Starts at the next frame, unless another one (or the entrance) is still playing.
+    func cast(_ p: Power) { wantedPower = p }
+    var busy: Bool { burstAt != nil || flamesAt != nil }
+
+    /// Moves the powers forward and returns where the crow timeline is: backwards while you scatter, forwards while you return.
+    private func powers(_ t: Double, _ clock: Double, live: Bool) -> (t: Double, backwards: Bool, flames: Double) {
+        let dt = min(0.1, max(0, clock - (lastClock ?? clock)))
+        lastClock = clock
+        if handSigns, live, signs.read(hands.hands, face: tracker.face, at: clock), wantedPower == nil { wantedPower = .crows }
+        if let b = burstAt, clock - b >= Effect.burstLength { burstAt = nil }
+        if let f = flamesAt, clock - f >= Effect.flameLength { flamesAt = nil }
+        if !live || t < Effect.duration {
+            burstAt = nil
+            flamesAt = nil
+            ballLevel = 0
+            wantedPower = nil
+            return (t, false, 0)
+        }
+        if let w = wantedPower, !busy {
+            if w == .crows {
+                burstAt = clock
+                flock = Flock()
+                retargetedAt = nil
+                returning = false
+            } else {
+                flamesAt = clock
+            }
+        }
+        wantedPower = nil
+        if let b = signs.ball, handSigns, burstAt == nil {
+            if ballLevel == 0 { ballAge = 0 }
+            ballLevel = min(1, ballLevel + dt / 0.9)
+            ball = SIMD4(b.at.x, b.at.y + b.size * 0.3, b.size, 0)
+        } else {
+            ballLevel = max(0, ballLevel - dt / 0.35)
+        }
+        ballAge += dt
+        if let b = burstAt.map({ clock - $0 }) {
+            if b < Effect.vanish { return (4.7 - 4.45 * smooth(0, 1, b / Effect.vanish), true, 0) }
+            if !returning {
+                returning = true
+                retargetedAt = nil
+            }
+            return (0.25 + (b - Effect.vanish) * 1.25, false, 0)
+        }
+        let f = flamesAt.map { clock - $0 } ?? 0
+        return (t, false, smooth(0.35, 2.0, f) * (1 - smooth(6.4, Effect.flameLength, f)))
     }
     /// Give GPU caches back once the entrance is over.
     func release() {
@@ -225,7 +296,7 @@ final class Effect {
     }
 
     /// Send the birds to the person's actual outline.
-    private func retarget(_ m: CIImage, _ t: Double) {
+    private func retarget(_ m: CIImage, _ t: Double, settled: Bool = false) {
         let w = 96
         let h = 54
         var px = [UInt8](repeating: 0, count: w * h * 4)
@@ -239,7 +310,7 @@ final class Effect {
             }
         }
         if pts.count > 60 {
-            flock.aim(pts, at: Float(t))
+            flock.aim(pts, at: settled ? -9 : Float(t))
             retargetedAt = t
         }
     }
@@ -265,14 +336,26 @@ final class Effect {
     func render(t: Double, live input: CIImage?, mask given: CIImage? = nil, plate: CIImage?, clock: Double = CACurrentMediaTime())
         -> CIImage
     {
-        let intro = t < Effect.duration || input == nil
-        let t = input == nil ? min(t, 1) : t
+        let asked = CACurrentMediaTime()
+        vision.wait()
+        visionWait = CACurrentMediaTime() - asked
+        let (moved, backwards, flames) = powers(t, clock, live: input != nil)
+        let flaming = flamesAt != nil
+        let power = flaming || ballLevel > 0
+        let intro = moved < Effect.duration || input == nil
+        let t = input == nil ? min(moved, 1) : moved
         var live = input
-        if !intro, !costume, let live { return live }
+        if !intro, !costume, !power, let live {  // nothing to draw, but keep watching for hand signs
+            pendingLive = nil
+            pendingMask = nil
+            if handSigns { DispatchQueue.global(qos: .userInteractive).async(group: vision) { [self] in hands.update(live) } }
+            return live
+        }
         var m = given
         var f = tracker.face
-        let needMask = given == nil && (costume || t < 4.5)
-        if live != nil, costume || needMask {
+        var fingers: [Hand.Bone] = []
+        let needMask = given == nil && (costume || t < 4.75 || flaming)
+        if live != nil, costume || needMask || power {
             // Vision studies the newest frame while the GPU draws the one before it: 33 ms of delay, but always aligned.
             let newest = live!
             let q = DispatchQueue.global(qos: .userInteractive)
@@ -280,8 +363,8 @@ final class Effect {
                 pendingLive = newest
                 if needMask { q.async(group: vision) { [self] in pendingMask = mask(newest) } }
                 if costume { q.async(group: vision) { [self] in tracker.update(newest) } }
+                if handSigns, !intro { q.async(group: vision) { [self] in hands.update(newest) } }
             }
-            vision.wait()
             if pendingLive == nil || (needMask && pendingMask == nil) {
                 look()
                 vision.wait()
@@ -289,16 +372,16 @@ final class Effect {
             live = pendingLive
             if needMask { m = pendingMask }
             f = tracker.face
+            fingers = handSigns && !intro && costume ? hands.hands.flatMap(\.bones) : []
             frame += 1
             if costume, skin.w == 0 || frame % 6 == 0 { sampleLight(live!, f) }
             look()
         } else {
-            vision.wait()
             pendingLive = nil
             pendingMask = nil
         }
-        if live != nil, let m, intro, retargetedAt == nil, t < 1.7 { retarget(m, t) }
-        if !intro, f.confidence < 0.01, let live { return live }
+        if live != nil, let m, intro, retargetedAt == nil, t < 1.7 || backwards { retarget(m, t, settled: backwards) }
+        if !intro, !power, f.confidence < 0.01, let live { return live }
 
         let cb = queue.makeCommandBuffer()!
         let wear: Float = costume && live != nil ? 1 : 0
@@ -311,7 +394,8 @@ final class Effect {
         let gen = smooth(0.1, 0.8, t) * (1 - smooth(2.9, 4.1, t))
         let burst = smooth(2.0, 2.5, t) * (1 - smooth(3.2, 4.5, t))
         let idle = clock.truncatingRemainder(dividingBy: 11)
-        let spin = t < 4.5 ? -pow(4.5 - t, 2) * 1.5 : -smooth(0, 1.6, idle) * 2 * .pi
+        let spun = flamesAt.map { smooth(0, 6.5, clock - $0) * 8 * .pi } ?? 0
+        let spin = t < 4.5 ? -pow(4.5 - t, 2) * 1.5 : -smooth(0, 1.6, idle) * 2 * .pi - spun
         let red = SIMD3<Float>(1.0, 0.15, 0.085)
         let light = simd_mix(SIMD3(0.42, 0.42, 0.46), red, SIMD3(repeating: plate == nil ? Float(1 - smooth(2.9, 3.9, t)) : Float(gen)))
         let T = Float(clock.truncatingRemainder(dividingBy: 600))
@@ -319,14 +403,18 @@ final class Effect {
             time: SIMD4(Float(t), T, Float(smooth(1.65, 2.9, t)), Float(smooth(2.45, 3.0, t))),
             env: SIMD4(
                 Float(gen), Float(smooth(0.8, 1.9, t) * (1 - smooth(2.8, 4.2, t))),
-                live == nil ? 0 : Float(plate == nil ? smooth(2.8, 3.9, t) : smooth(2.6, 3.7, t)), Float(0.10 + burst)),
+                live == nil ? 0 : Float(plate == nil ? smooth(2.8, 3.9, t) : smooth(2.6, 3.7, t)),
+                Float(0.10 + burst + (flaming ? 0.25 * flames : 0))),
             env2: SIMD4(
                 Float(smooth(0, 0.6, t) * (1 - smooth(3.3, 4.7, t))) * (plate == nil ? 0.6 : 1), Float(1 - smooth(2.8, 3.3, t)),
                 Float(spin), f.sway),
             flags: SIMD4(plate == nil ? 0 : 1, wear, m == nil ? 0 : 1, live == nil ? 2 : 1),
             head: SIMD4(f.centre.x, f.centre.y, f.scale, f.roll), headR: SIMD4(f.yaw, f.pitch, f.confidence, f.bodyRoll), eyeL: f.eyeL,
             eyeR: f.eyeR, shapeL: f.shapeL, shapeR: f.shapeR, skin: skin,
-            light: SIMD4(light, plate == nil ? Float(1 - smooth(2.9, 3.9, t)) : 0.35 + 0.65 * Float(gen)))
+            light: SIMD4(light, plate == nil ? Float(1 - smooth(2.9, 3.9, t)) : 0.35 + 0.65 * Float(gen)),
+            power: SIMD4(
+                Float(flames), flamesAt.map { Float(clock - $0) } ?? 0, intro ? 0 : Float(smooth(0, 1, ballLevel)), fingers.isEmpty ? 0 : 1),
+            ball: SIMD4(ball.x, ball.y, ball.z * (0.22 + 0.66 * Float(smooth(0, 1, ballLevel))), Float(ballAge)))
         let ub = MemoryLayout<Uniforms>.stride
         func pass(_ targets: [(MTLTexture, MTLTexture?)], clear: Bool, depth z: Bool = false, _ body: (MTLRenderCommandEncoder) -> Void) {
             let d = MTLRenderPassDescriptor()
@@ -354,17 +442,36 @@ final class Effect {
         turn = (turn + 1) % outs.count
         let out = outs[turn]
 
+        if live != nil, wear > 0, !fingers.isEmpty {
+            pass([(handT, nil)], clear: true) { e in
+                e.setRenderPipelineState(handP)
+                e.setFragmentBytes(&u, length: ub, index: 0)
+                e.setFragmentBytes(fingers, length: fingers.count * MemoryLayout<Hand.Bone>.stride, index: 1)
+                var n = Int32(fingers.count)
+                e.setFragmentBytes(&n, length: 4, index: 2)
+                e.setFragmentTexture(liveT, index: 0)
+                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+        }
+        func outline() {  // blurred silhouette
+            if live != nil, m != nil {
+                shrink.encode(commandBuffer: cb, sourceTexture: maskT, destinationTexture: softIn)
+            } else {
+                pass([(softIn, nil)], clear: true) { _ in }
+            }
+            softBlur.encode(commandBuffer: cb, sourceTexture: softIn, destinationTexture: softT)
+        }
         if live != nil {  // the person, in costume
-            pass([(msDress, intro ? dressT : out), (msMask, dressM)], clear: true, depth: true) { e in
+            pass([(msDress, intro || power ? dressT : out), (msMask, dressM)], clear: true, depth: true) { e in
                 e.setRenderPipelineState(dressP)
                 e.setDepthStencilState(depthOff)
                 e.setFragmentBytes(&u, length: ub, index: 0)
-                e.setFragmentTextures([liveT, maskT, cloudT], range: 0..<3)
+                e.setFragmentTextures([liveT, maskT, cloudT, handT], range: 0..<4)
                 e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 guard wear > 0, f.confidence > 0.01, !intro || t > 1.6 else { return }
                 e.setDepthStencilState(depthOn)
                 e.setVertexBytes(&u, length: ub, index: 1)
-                e.setFragmentTexture(badgeT, index: 0)
+                e.setFragmentTextures([badgeT, handT], range: 0..<2)
                 for (b, p) in [(occluder, hideP), (cap, headP), (band, headP), (hair, headP), (strands, strandP)] {
                     e.setRenderPipelineState(p)
                     b.draw(e)
@@ -383,12 +490,7 @@ final class Effect {
                     e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
                 }
             }
-            if live != nil, m != nil {
-                shrink.encode(commandBuffer: cb, sourceTexture: maskT, destinationTexture: softIn)
-            } else {
-                pass([(softIn, nil)], clear: true) { _ in }
-            }
-            softBlur.encode(commandBuffer: cb, sourceTexture: softIn, destinationTexture: softT)
+            outline()
 
             // motion blur: average several moments inside one shutter opening
             let ptr = instances.contents().bindMemory(to: Inst.self, capacity: 12000)
@@ -397,7 +499,7 @@ final class Effect {
             for n in Set(Effect.blurSteps) {
                 for s in 0..<n {
                     let st = Float(t) + Float(s) / Float(n) * 0.0105
-                    let b = flock.birds(st, layerTime: Float(t))
+                    let b = flock.birds(st, layerTime: Float(t), backwards: backwards)
                     let p = flock.feathers(st, layerTime: Float(t))
                     for l in 0..<3 where Effect.blurSteps[l] == n {
                         let a = used
@@ -445,8 +547,25 @@ final class Effect {
                 e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             }
         }
+        if power, !intro {
+            func quad(_ to: MTLTexture, _ p: MTLRenderPipelineState, _ from: [MTLTexture]) {
+                pass([(to, nil)], clear: true) { e in
+                    e.setRenderPipelineState(p)
+                    e.setFragmentBytes(&u, length: ub, index: 0)
+                    if !from.isEmpty { e.setFragmentTextures(from, range: 0..<from.count) }
+                    e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                }
+            }
+            if flames > 0 {
+                outline()
+                quad(blackT, blackP, [softT])
+            }
+            if ballLevel > 0 { quad(fireT, ballP, []) }
+            quad(out, powerP, [dressT, dressM, blackT, fireT])
+        }
         cb.commit()
         cb.waitUntilCompleted()
+        gpuTime = cb.gpuEndTime - cb.gpuStartTime
         if let e = cb.error { log.error("gpu: \(e)") }
         return CIImage(mtlTexture: out, options: [.colorSpace: rgb])!.cropped(to: full)
     }

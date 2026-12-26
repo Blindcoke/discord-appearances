@@ -1,5 +1,8 @@
+import AVFoundation
 import CoreImage
 import Foundation
+import Vision
+import simd
 
 final class FakeCam: VirtualCam {
     var clients = 0, sink = false, countsSink: Bool, failStart = false, starts = 0, stops = 0
@@ -123,7 +126,84 @@ func selfTest(_ which: String) -> Bool {
         check(s.tick(now: 1.2) == .none && s.tick(now: 9) == .none, "short blip ignored")
     }
 
-    if which != "logic" {
+    if which == "logic" || which == "all" {
+        // hand signs, from made-up joints
+        func hand(_ up: [Bool], spread: Float, at c: SIMD2<Float> = SIMD2(0.9, 0.4)) -> Hand {
+            var j: [VNHumanHandPoseObservation.JointName: SIMD2<Float>] = [.wrist: c - SIMD2(0, 0.08)]
+            let names: [[VNHumanHandPoseObservation.JointName]] = [
+                [.indexMCP, .indexPIP, .indexDIP, .indexTip], [.middleMCP, .middlePIP, .middleDIP, .middleTip],
+                [.ringMCP, .ringPIP, .ringDIP, .ringTip], [.littleMCP, .littlePIP, .littleDIP, .littleTip],
+            ]
+            for (i, n) in names.enumerated() {
+                let x = (Float(i) - 1.5) * 0.03
+                let a = (Float(i) - 1.5) * spread
+                for (k, name) in n.enumerated() {
+                    let r = up[i + 1] ? Float(k) * 0.04 : [0, 0.03, 0.005, -0.02][k]
+                    j[name] = c + SIMD2(x + sin(a) * r, 0.06 + cos(a) * r)
+                }
+            }
+            j[.thumbCMC] = c + SIMD2(-0.03, -0.05)
+            j[.thumbMP] = c + SIMD2(-0.05, -0.02)
+            j[.thumbIP] = c + SIMD2(up[0] ? -0.09 : -0.03, 0.01)
+            j[.thumbTip] = c + SIMD2(up[0] ? -0.13 : 0.0, 0.03)
+            return Hand(j)!
+        }
+        let seal = hand(twoFingers, spread: 0.03)
+        let palm = hand(openHand, spread: 0.15)
+        check(seal.pose == .seal, "two fingers together is the crow sign")
+        check(palm.pose == .palm, "open hand is the fire sign")
+        check(hand(twoFingers, spread: 0.45).pose == .other, "peace sign is not the crow sign")
+        check(hand([false, false, false, false, false], spread: 0).pose == .other, "fist is nothing")
+        check(hand([false, true, false, false, false], spread: 0).pose == .other, "pointing is nothing")
+        var s = SignReader()
+        var now = 0.0
+        func run(_ seconds: Double, _ h: (Double) -> [Hand]) -> Int {
+            var n = 0
+            for f in 0..<Int(seconds * 30) {
+                now += 1.0 / 30
+                if s.read(h(Double(f) / 30), face: Face(), at: now) { n += 1 }
+            }
+            return n
+        }
+        check(run(0.3) { _ in [seal] } == 0, "a passing pose does nothing")
+        _ = run(1) { _ in [] }
+        check(run(5) { _ in [seal] } == 1, "held sign fires once")
+        _ = run(1) { _ in [] }
+        check(run(1.5) { Int($0 * 30) % 4 == 0 ? [] : [seal] } == 1, "tracker dropouts are forgiven")
+        _ = run(1) { _ in [] }
+        _ = run(3) { [hand(openHand, spread: 0.15, at: SIMD2(0.9 + 0.2 * Float(sin($0 * 9)), 0.4))] }
+        check(s.ball == nil, "waving is not a fireball")
+        _ = run(1) { _ in [] }
+        _ = run(0.6) { _ in [palm] }
+        check(s.ball != nil, "open palm holds a fireball")
+        _ = run(1) { [hand(openHand, spread: 0.15, at: SIMD2(0.9 + 0.3 * Float($0), 0.4))] }
+        check(s.ball.map { abs($0.at.x - 1.19) < 0.05 } == true, "fireball follows the hand")
+        _ = run(0.2) { _ in [] }
+        check(s.ball != nil, "short dropout keeps the fireball")
+        _ = run(0.5) { _ in [] }
+        check(s.ball == nil, "fireball goes out when the hand is gone")
+        for t in ["Amaterasu", "OK guys watch this I'm a terrasu.", "Emmaaterasu"] { check(Spell.heard(english: t), "hears \(t)") }
+        for t in [
+            "I'm at a restaurant so what", "it matters so I'm at the race sue me", "a mattress so", "I'm a terrible singer", "amateur",
+        ] {
+            check(!Spell.heard(english: t), "ignores \(t)")
+        }
+        for t in ["アマテラス", "天照", "あまてらす！", "アマテラスー"] { check(Spell.heard(japanese: t), "hears \(t)") }
+        for t in ["雨ですね", "寺", "甘いテラス席", "照らす"] { check(!Spell.heard(japanese: t), "ignores \(t)") }
+    }
+
+    if which == "voice" {
+        guard #available(macOS 26, *) else {
+            print("voice needs macOS 26")
+            return true
+        }
+        let done = DispatchSemaphore(value: 0)
+        Task {
+            await voiceTest(check)
+            done.signal()
+        }
+        done.wait()
+    } else if which != "logic" {
         let testFrames = which != "speed"
         let testSpeed = which != "frames"
         let fx = Effect()
@@ -203,6 +283,58 @@ func selfTest(_ which: String) -> Bool {
                 check(diff(px(settle(me, 2)), meP) < 0.01, "costume off leaves the camera untouched")
                 fx.costume = true
             }
+            for costume in [true, false] {  // powers
+                let name = costume ? "costume" : "no costume"
+                let me = testPerson(bg: room)
+                let shape = testPerson(bg: nil)
+                let palm = testHand(openHand, at: CGPoint(x: 1440, y: 470), scale: 1.5, over: me)
+                let two = testHand(twoFingers, at: CGPoint(x: 1130, y: 300), scale: 1.05, together: true, over: me)
+                var clock = 22.0
+                func play(_ i: CIImage, _ seconds: Double, t: Double = 9) -> CIImage {
+                    var o = i
+                    for _ in 0..<Int(seconds * 30) {
+                        clock += 1.0 / 30
+                        autoreleasepool { o = fx.render(t: t, live: i, mask: shape, plate: nil, clock: clock) }
+                    }
+                    return o
+                }
+                fx.reset()
+                fx.costume = costume
+                let calm = px(play(me, 1.5))
+                fx.cast(.crows)
+                _ = play(me, 0.2, t: 1)
+                check(!fx.busy, "\(name): powers wait for the entrance to finish")
+                check(diff(px(play(me, 0.5)), calm) < 0.6, "\(name): a skipped power does not start later")
+                _ = play(two, 0.7)
+                check(fx.busy, "\(name): two fingers scatter you into crows")
+                let gone = play(me, 1.2)
+                check(diff(px(gone), calm) > 25 && minAlpha(gone) == 255, "\(name): you are gone")
+                check(diff(px(play(me, 4.5)), calm) < 0.6 && !fx.busy, "\(name): and back exactly as before")
+                let lit = play(palm, 2)
+                let ballNow = px(lit)
+                func spot(_ b: [UInt8], _ x: Int, _ y: Int) -> (Int, Int) {
+                    let i = ((35 - y / 30) * 64 + x / 30) * 4
+                    return (Int(b[i]), Int(b[i + 2]))
+                }
+                let (red, blue) = spot(ballNow, 1450, 560)
+                check(red > 200 && blue < 110, "\(name): fireball burns in the palm \(red) \(blue)")
+                check(minAlpha(lit) == 255 && !fx.busy, "\(name): fireball frame")
+                check(diff(px(play(me, 1.5)), calm) < 0.6, "\(name): fireball goes out")
+                fx.cast(.blackFlames)
+                let dark = play(me, 3)
+                check(diff(px(dark), calm) > 25 && minAlpha(dark) == 255, "\(name): black flames")
+                fx.cast(.crows)
+                _ = play(me, 0.2)
+                check(diff(px(play(me, 5.3)), calm) < 0.6 && !fx.busy, "\(name): flames die down, nothing queued")
+                fx.cast(.blackFlames)
+                _ = play(me, 2)
+                clock += 1.0 / 30
+                _ = fx.render(t: 9, live: nil, plate: nil, clock: clock)
+                check(!fx.busy, "\(name): losing the camera ends the power")
+                fx.handSigns = false
+                check(diff(px(play(palm, 1.5)), px(play(palm, 0.1))) < 1 && !fx.busy, "\(name): signs can be turned off")
+                fx.handSigns = true
+            }
             do {  // the camera's native 420v format must look the same as RGB
                 var p: CVPixelBuffer?
                 CVPixelBufferCreate(
@@ -236,12 +368,18 @@ func selfTest(_ which: String) -> Bool {
                 fx.ci.render(testPerson(turn: Double(k) * 0.06, dx: Double(k) * 8, bg: room), to: p, bounds: full, colorSpace: rgb)
                 return p
             }
-            func run(_ name: String, seconds: Double, costume: Bool, plate: CIImage?, t: @escaping (Double) -> Double) {
+            func run(
+                _ name: String, seconds: Double, costume: Bool, plate: CIImage?, power: Effect.Power? = nil, from cams: [CVPixelBuffer],
+                t: @escaping (Double) -> Double
+            ) {
                 fx.reset()
                 fx.costume = costume
                 var ms: [Double] = []
                 var n = 0
                 var late = 0
+                var active = 0
+                var gpu: [Double] = []
+                var wait: [Double] = []
                 let total = Int(seconds * 30)
                 let done = DispatchSemaphore(value: 0)
                 let q = DispatchQueue(label: "pace", qos: .userInteractive)
@@ -251,14 +389,18 @@ func selfTest(_ which: String) -> Bool {
                 timer.setEventHandler {
                     autoreleasepool {
                         let s = DispatchTime.now().uptimeNanoseconds
+                        if n == 8, let power { fx.cast(power) }
                         fx.ci.render(
                             fx.render(
                                 t: t(Double(s - begin) / 1e9), live: fitFill(CIImage(cvPixelBuffer: cams[(n / 3) % 6])), plate: plate),
                             to: out, bounds: full, colorSpace: rgb)
                         let d = Double(DispatchTime.now().uptimeNanoseconds - s) / 1e6
+                        if fx.busy || fx.ballLevel > 0 { active += 1 }
                         n += 1
                         if n > 5 {
                             ms.append(d)
+                            gpu.append(fx.gpuTime * 1000)
+                            wait.append(fx.visionWait * 1000)
                             if d > 33.3 { late += 1 }
                         }
                         if n == total {
@@ -270,27 +412,104 @@ func selfTest(_ which: String) -> Bool {
                 timer.resume()
                 done.wait()
                 ms.sort()
+                gpu.sort()
+                wait.sort()
                 let fps = Double(total) / (Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e9)
                 print(
                     String(
                         format: "%@ %.1f fps | ms: median %.1f  p95 %.1f  max %.1f | late %d of %d",
                         name.padding(toLength: 20, withPad: " ", startingAt: 0), fps, ms[ms.count / 2], ms[ms.count * 95 / 100], ms.last!,
-                        late, ms.count))
+                        late, ms.count) + (active > 0 ? " | power on screen \(active * 100 / total)%" : ""))
+                print(
+                    String(
+                        format: "%21@gpu: median %.1f p95 %.1f | waiting for Vision: median %.1f p95 %.1f", "", gpu[gpu.count / 2],
+                        gpu[gpu.count * 95 / 100], wait[wait.count / 2], wait[wait.count * 95 / 100]))
+                check(active == 0 || active * 2 > total, "\(name): power really runs")
                 check(fps > 29, "\(name): holds 30 fps")
                 check(Double(late) <= Double(ms.count) * 0.03, "\(name): late frames")
             }
-            run("entrance, moon", seconds: 5, costume: true, plate: nil) { $0 }
+            run("entrance, moon", seconds: 5, costume: true, plate: nil, from: cams) { $0 }
             let base = footprintMB()
-            run("entrance, room", seconds: 5, costume: true, plate: room) { $0 }
-            run("in call, costume", seconds: 8, costume: true, plate: nil) { _ in 9 }
-            run("entrance, no costume", seconds: 5, costume: false, plate: nil) { $0 }
-            let grow = footprintMB() - base
+            run("entrance, room", seconds: 5, costume: true, plate: room, from: cams) { $0 }
+            run("in call, costume", seconds: 8, costume: true, plate: nil, from: cams) { _ in 9 }
+            run("entrance, no costume", seconds: 5, costume: false, plate: nil, from: cams) { $0 }
+            let palms = (0..<6).map { k -> CVPixelBuffer in
+                let p = buffer(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                let me = testPerson(bg: room)
+                fx.ci.render(
+                    testHand(openHand, at: CGPoint(x: 1440 + Double(k), y: 470), scale: 1.5, over: me), to: p, bounds: full, colorSpace: rgb
+                )
+                return p
+            }
+            run("fireball", seconds: 5, costume: true, plate: nil, from: palms) { _ in 9 }
+            run("black flames", seconds: 8, costume: true, plate: nil, power: .blackFlames, from: cams) { _ in 9 }
+            run("flames + fireball", seconds: 5, costume: true, plate: nil, power: .blackFlames, from: palms) { _ in 9 }
+            run("crow scatter", seconds: 5.5, costume: true, plate: nil, power: .crows, from: cams) { _ in 9 }
+            print(String(format: "memory growth from hand tracking and powers %.0f MB", footprintMB() - base))
+            let warm = footprintMB()  // everything is loaded now, so repeating it must not add more
+            for _ in 0..<2 { run("again", seconds: 4, costume: true, plate: nil, power: .crows, from: palms) { _ in 9 } }
+            let grow = footprintMB() - warm
             print(String(format: "memory %.0f MB, growth %.1f MB", footprintMB(), grow))
-            check(grow < 60, "no leak")
+            check(grow < 40, "no leak")
             fx.release()
             print(String(format: "memory after release %.0f MB", footprintMB()))
         }
     }
     print("\(which): \(passed) passed, \(failed) failed")
     return failed == 0
+}
+
+/// Synthetic voices saying the word and near misses, through the real recogniser.
+@available(macOS 26, *)
+func voiceTest(_ check: (Bool, String) -> Void) async {
+    let yes = [
+        ("Samantha", "Amaterasu!"), ("Daniel", "Amaterasu!"), ("Karen", "Okay guys, watch this. Amaterasu!"), ("Moira", "Amaterasu"),
+        ("Lesya", "Аматерасу!"), ("Milena", "Аматерасу!"), ("Kyoko", "アマテラス！"), ("Eddy (Japanese (Japan))", "アマテラス！"),
+        ("Flo (Japanese (Japan))", "アマテラス！"), ("Reed (Japanese (Japan))", "あまてらす！"), ("Rishi", "Amaterasu!"),
+        ("Flo (English (UK))", "and now, Amaterasu!"),
+    ]
+    let no = [
+        ("Samantha", "I must tell her a story about the material we used, it matters."),
+        ("Daniel", "I'm at a restaurant with a mattress, so what?"), ("Karen", "The meters are a mess, I am at her resort so come over."),
+        ("Moira", "What is the matter, Sue? I'm a terrible singer."), ("Rishi", "A master, a monster and a terrace. Amateurs, sure."),
+        ("Samantha", "It matters, so I'm at the race. Sue me."), ("Daniel", "I'm a tourist, so I took the camera to Syria."),
+        ("Lesya", "Привіт, як справи? Я зараз на терасі, а мама вдома."), ("Kyoko", "雨ですね。甘いお茶をテラスで飲みましょう。"),
+    ]
+    var heard = 0
+    for (n, (voice, text)) in (yes + no).enumerated() {
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("da-voice-\(UUID().uuidString).aiff")
+        defer { try? FileManager.default.removeItem(at: f) }
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = ["-v", voice, "-o", f.path, "[[slnc 500]] \(text) [[slnc 900]]"]
+        try? say.run()
+        say.waitUntilExit()
+        let count = Counter()
+        guard let file = try? AVAudioFile(forReading: f), let s = await WordSpotter(onWord: { count.add() }) else {
+            print("skipped (voice not installed): \(voice)")
+            continue
+        }
+        while file.framePosition < file.length, let b = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 2048) {
+            guard (try? file.read(into: b)) != nil, b.frameLength > 0 else { break }
+            s.hear(b)
+        }
+        await s.finish()
+        if n < yes.count {
+            print(count.value == 1 ? "heard " : "MISSED", voice, text, count.value > 1 ? "(\(count.value) times)" : "")
+            if count.value > 0 { heard += 1 }
+            check(count.value < 2, "fires once per word: \(voice)")
+        } else {
+            // "camera to Syria" really does sound like the word, so it is reported but allowed
+            if count.value > 0 { print("false alarm:", voice, text) }
+            check(count.value == 0 || text.contains("camera to Syria"), "stays quiet: \(voice) \(text)")
+        }
+    }
+    print("heard \(heard) of \(yes.count)")
+    check(heard * 10 >= yes.count * 7, "hears most voices")
+}
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func add() { lock.withLock { n += 1 } }
+    var value: Int { lock.withLock { n } }
 }

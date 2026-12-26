@@ -10,6 +10,10 @@ if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
     renderPreview(to: args[i + 1])
     exit(0)
 }
+if let i = args.firstIndex(of: "--powers"), i + 1 < args.count {
+    renderPowers(to: args[i + 1])
+    exit(0)
+}
 if let i = args.firstIndex(of: "--selftest") { exit(selfTest(i + 1 < args.count ? args[i + 1] : "all") ? 0 : 1) }
 if args.contains("--status") {
     if let d = obsDevice() {
@@ -49,6 +53,7 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var lead = 0.0  // empty scene first, so friends have time to connect
     private var plate: CIImage? = CIImage(contentsOf: plateURL), plateAt: Double?
     var onStatus: (String) -> Void = { _ in }
+    private var voice: AnyObject?, voiceOn = false  // a VoiceListener, on macOS 26 and later
     private var status = "" {
         didSet {
             if status != oldValue {
@@ -95,6 +100,7 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }
     }
     private func wentIdle() {
+        listen()
         if plateAt == nil {
             closeCamera()
             pace(fast: false)
@@ -150,6 +156,7 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                 released = false
                 lastOpen = now
                 if openCamera() { status = "On air" }
+                listen()
             case .left: wentIdle()
             case .none:
                 if session.active, capture == nil, now - lastOpen > 1 {
@@ -303,6 +310,27 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             self.released = false
         }
     }
+    /// The microphone is open only while somebody is watching the camera.
+    private func listen() {
+        guard #available(macOS 26, *) else { return }
+        let on = voiceOn && session?.active == true
+        if voice == nil, on {
+            voice = VoiceListener { [unowned self] in
+                log.notice("heard Amaterasu")
+                cast(.blackFlames)
+            }
+        }
+        guard let v = voice as? VoiceListener else { return }
+        if on { v.start() } else { v.stop() }
+    }
+    func hear(_ on: Bool) {
+        queue.async {
+            self.voiceOn = on
+            self.listen()
+        }
+    }
+    func watchHands(_ on: Bool) { queue.async { self.fx.handSigns = on } }
+    func cast(_ p: Effect.Power) { queue.async { self.fx.cast(p) } }
     func wear(_ on: Bool) { queue.async { self.fx.costume = on } }
     func switchCamera() {
         queue.async {
@@ -315,7 +343,9 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     func shutdown() {
         queue.sync {
             timer?.cancel()
+            voiceOn = false
             session?.forceStop()
+            listen()
             closeCamera()
             camQueue.sync {}
         }
@@ -325,6 +355,8 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let engine = Engine(), item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var status = "Starting"
+    var signs: Bool { UserDefaults.standard.object(forKey: "handSigns") as? Bool ?? true }
+    var voice: Bool { UserDefaults.standard.object(forKey: "voice") as? Bool ?? true }
     var look: Bool { UserDefaults.standard.object(forKey: "itachiLook") as? Bool ?? true }
     func applicationDidFinishLaunching(_ n: Notification) {
         item.button?.image = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "Discord Appearances")
@@ -334,6 +366,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.onStatus = { [unowned self] in self.status = $0 }
         AVCaptureDevice.requestAccess(for: .video) { ok in if !ok { log.error("camera permission denied") } }
         engine.wear(look)
+        engine.watchHands(signs)
+        useVoice(voice)
         engine.run()
     }
     func applicationWillTerminate(_ n: Notification) { engine.shutdown() }
@@ -348,6 +382,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.representedObject = obj
         }
         add("Replay Entrance", #selector(replay))
+        add("Scatter into Crows", #selector(crows))
+        add("Amaterasu", #selector(flames))
+        m.addItem(.separator())
+        add("Hand Signs", #selector(toggleSigns), on: signs)
+        if #available(macOS 26, *) {
+            let denied = AVCaptureDevice.authorizationStatus(for: .audio) == .denied
+            add(
+                denied ? "Say “Amaterasu” (allow the microphone in System Settings)" : "Say “Amaterasu”", #selector(toggleVoice),
+                on: voice && !denied)
+        }
         add("Itachi Look", #selector(toggleLook), on: look)
         add("Photograph Empty Room (8 s to step away)", #selector(room))
         if FileManager.default.fileExists(atPath: plateURL.path) { add("Use Red Moon Instead", #selector(moon)) }
@@ -361,6 +405,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Quit", #selector(quit))
     }
     @objc func replay() { engine.replay() }
+    @objc func crows() { engine.cast(.crows) }
+    @objc func flames() { engine.cast(.blackFlames) }
+    @objc func toggleSigns() {
+        UserDefaults.standard.set(!signs, forKey: "handSigns")
+        engine.watchHands(signs)
+    }
+    @objc func toggleVoice() {
+        UserDefaults.standard.set(!voice, forKey: "voice")
+        useVoice(voice)
+    }
+    func useVoice(_ on: Bool) {
+        guard #available(macOS 26, *), on else { return engine.hear(false) }
+        AVCaptureDevice.requestAccess(for: .audio) { [engine] ok in
+            if !ok { log.error("microphone permission denied") }
+            engine.hear(ok)
+        }
+    }
     @objc func toggleLook() {
         UserDefaults.standard.set(!look, forKey: "itachiLook")
         engine.wear(look)

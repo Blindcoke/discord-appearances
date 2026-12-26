@@ -155,6 +155,49 @@ func testPerson(turn: Double = 0, tilt: Double = 0, dx: Double = 0, blink: Doubl
     soft(mx, -178, 80, 22, (0.6, 0.38, 0.3, 0.5))
     return CIImage(cgImage: c.makeImage()!).composited(over: bg!)
 }
+/// A drawn hand good enough for Apple's hand tracker. fingers: thumb to little, true when raised.
+func testHand(_ fingers: [Bool], at o: CGPoint, scale k: Double = 1.2, together: Bool = false, over bg: CIImage) -> CIImage {
+    let c = CGContext(
+        data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: rgb,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    c.translateBy(x: o.x, y: o.y)
+    c.scaleBy(x: k, y: k)
+    c.setLineCap(.round)
+    c.setLineJoin(.round)
+    let skin = CGColor(red: 0.86, green: 0.66, blue: 0.55, alpha: 1)
+    let line = CGColor(red: 0.55, green: 0.35, blue: 0.28, alpha: 1)
+    let lite = CGColor(red: 0.93, green: 0.76, blue: 0.66, alpha: 1)
+    func stroke(_ p: [(Double, Double)], _ w: Double) {
+        for (col, width) in [(line, w + 4), (skin, w), (lite, w * 0.4)] {
+            c.setStrokeColor(col)
+            c.setLineWidth(width)
+            c.addLines(between: p.map { CGPoint(x: $0.0, y: $0.1) })
+            c.strokePath()
+        }
+    }
+    stroke([(0, -190), (0, -80)], 86)
+    let lean = together ? [1.55, 1.60, 1.50, 1.36] : [1.70, 1.60, 1.50, 1.36]
+    let base = [(-50.0, 48.0, 118.0), (-17, 62, 138), (17, 58, 128), (48, 40, 98)]
+    for (i, b) in base.enumerated() where fingers[i + 1] {
+        let x = together && i == 0 ? -46 : b.0
+        let d = (cos(lean[i]) * b.2, sin(lean[i]) * b.2)
+        stroke([(x, b.1 - 10), (x + d.0 / 2, b.1 + d.1 / 2), (x + d.0, b.1 + d.1)], 27)
+    }
+    let palm = CGPath(roundedRect: CGRect(x: -68, y: -100, width: 136, height: 170), cornerWidth: 46, cornerHeight: 46, transform: nil)
+    c.addPath(palm)
+    c.setFillColor(skin)
+    c.fillPath()
+    c.addPath(palm)
+    c.setStrokeColor(line)
+    c.setLineWidth(2)
+    c.strokePath()
+    for (i, b) in base.enumerated() where !fingers[i + 1] { stroke([(b.0, b.1), (b.0, b.1 + 16), (b.0 * 0.9, b.1 - 40)], 28) }
+    stroke(fingers[0] ? [(-48, -60), (-98, -8), (-128, 44)] : [(-52, -60), (-56, -10), (6, 8)], 32)
+    return CIImage(cgImage: c.makeImage()!).composited(over: bg)
+}
+let openHand = [true, true, true, true, true]
+let twoFingers = [false, true, true, false, false]
+
 func save(_ fx: Effect, _ i: CIImage, _ path: String) {
     try! fx.ci.writePNGRepresentation(of: i, to: URL(fileURLWithPath: path), format: .RGBA8, colorSpace: rgb)
 }
@@ -224,4 +267,38 @@ func renderPreview(to dir: String) {
         poses.append(freeze(fx, fx.render(t: 9, live: l, mask: k, plate: nil, clock: 25)))
     }
     save(fx, grid(poses, 3), "\(dir)/poses.png")
+}
+
+/// Hand signs and the voice power, played through the real trackers.
+func renderPowers(to dir: String) {
+    let fx = Effect()
+    let me = testPerson(bg: fakeRoom())
+    let shape = testPerson(bg: nil)
+    var clock = 20.0
+    func play(_ seconds: Double, _ shots: [Double], _ frame: (Double) -> CIImage) -> [CIImage] {
+        var out: [CIImage] = []
+        for n in 0..<Int(seconds * 30) {
+            clock += 1.0 / 30
+            autoreleasepool {
+                let i = fx.render(t: 9, live: frame(Double(n) / 30), mask: shape, plate: nil, clock: clock)
+                if shots.contains(where: { abs($0 * 30 - Double(n)) < 0.5 }) { out.append(freeze(fx, i)) }
+            }
+        }
+        return out
+    }
+    for _ in 0..<12 { fx.tracker.update(me) }
+    let seal = testHand(twoFingers, at: CGPoint(x: 1130, y: 300), scale: 1.05, together: true, over: me)
+    let palm = testHand(openHand, at: CGPoint(x: 1440, y: 470), scale: 1.5, over: me)
+    let s = play(6.2, [0.3, 0.75, 1.0, 1.25, 1.5, 1.8, 2.6, 3.3, 3.9, 4.3, 4.7, 5.9]) { $0 < 0.9 ? seal : me }
+    save(fx, grid(s, 3), "\(dir)/crows.png")
+    save(fx, s[0], "\(dir)/seal.png")
+    let b = play(3, [0.6, 0.9, 1.2, 1.6, 2.0, 2.4]) { _ in palm }
+    save(fx, grid(b, 3), "\(dir)/fireballs.png")
+    save(fx, b[4], "\(dir)/fireball.png")
+    _ = play(1, []) { _ in me }
+    fx.cast(.blackFlames)
+    let a = play(8.2, [0.5, 1.0, 1.4, 2.0, 3.0, 4.0, 5.5, 7.0, 8.1]) { _ in me }
+    save(fx, grid(a, 3), "\(dir)/flames.png")
+    save(fx, a[4], "\(dir)/amaterasu.png")
+    save(fx, grid([b[4], a[4]], 2), "\(dir)/powers.png")
 }
