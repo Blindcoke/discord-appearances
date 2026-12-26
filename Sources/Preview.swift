@@ -51,6 +51,11 @@ func testPerson(turn: Double = 0, tilt: Double = 0, dx: Double = 0, blink: Doubl
     return CIImage(cgImage: c.makeImage()!).composited(over: bg!)
 }
 func save(_ fx: Effect, _ i: CIImage, _ path: String) { try! fx.ci.writePNGRepresentation(of: i, to: URL(fileURLWithPath: path), format: .RGBA8, colorSpace: rgb) }
+/// Close-up of the head at double size.
+func saveHead(_ fx: Effect, _ i: CIImage, _ path: String) {
+    let r = CGRect(x: 660, y: 330, width: 600, height: 600), z = i.cropped(to: r).transformed(by: CGAffineTransform(translationX: -r.minX, y: -r.minY)).transformed(by: CGAffineTransform(scaleX: 2, y: 2))
+    try! fx.ci.writePNGRepresentation(of: z, to: URL(fileURLWithPath: path), format: .RGBA8, colorSpace: rgb)
+}
 func grid(_ shots: [CIImage], _ cols: Int) -> CIImage {
     let rows = (shots.count + cols - 1) / cols; var s = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 640 * cols, height: 360 * rows))
     for (k, i) in shots.enumerated() { s = i.transformed(by: CGAffineTransform(scaleX: 1 / 3, y: 1 / 3)).transformed(by: CGAffineTransform(translationX: CGFloat(k % cols) * 640, y: CGFloat(rows - 1 - k / cols) * 360)).composited(over: s) }; return s
@@ -65,7 +70,7 @@ func renderPreview(to dir: String) {
     for (name, plate) in [("moon", nil), ("room", room as CIImage?)] {
         fx.reset(); var shots: [CIImage] = []
         for f in 0...150 { let t = Double(f) / 30; autoreleasepool { let i = fx.render(t: t, live: live, mask: m, plate: plate, clock: 20 + t); if times.contains(where: { abs($0 - t) < 0.01 }) { shots.append(freeze(fx, i)) } } }
-        save(fx, grid(shots, 3), "\(dir)/\(name).png"); save(fx, shots[3], "\(dir)/\(name)-swarm.png"); save(fx, shots[8], "\(dir)/\(name)-burst.png"); if name == "moon" { save(fx, shots[11], "\(dir)/look.png") }
+        save(fx, grid(shots, 3), "\(dir)/\(name).png"); save(fx, shots[3], "\(dir)/\(name)-swarm.png"); save(fx, shots[8], "\(dir)/\(name)-burst.png"); if name == "moon" { save(fx, shots[11], "\(dir)/look.png"); saveHead(fx, shots[11], "\(dir)/head.png") }
     }
     var poses: [CIImage] = [] // turning, tilting, blinking, near and far
     for (turn, tilt, dx, blink, size) in [(-0.7, 0.0, 0.0, 0.0, 1.0), (0.7, 0, 0, 0, 1), (0, 0.3, 60, 0, 1), (0, -0.25, -300, 0, 0.75), (0, 0, 0, 0.95, 1), (0.3, 0.1, 100, 0, 1.3)] {

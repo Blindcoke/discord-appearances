@@ -7,7 +7,7 @@ import simd
 struct Face {
     var centre = SIMD2<Float>(0.889, 0.6), scale: Float = 0.12, roll: Float = 0, yaw: Float = 0, pitch: Float = 0, bodyRoll: Float = 0
     var eyeL = SIMD4<Float>.zero, eyeR = SIMD4<Float>.zero, shapeL = SIMD4<Float>.zero, shapeR = SIMD4<Float>.zero
-    var cheek = SIMD2<Float>(0.889, 0.5), confidence: Float = 0
+    var cheek = SIMD2<Float>(0.889, 0.5), confidence: Float = 0, sway: Float = 0, swaySpeed: Float = 0
 }
 
 final class FaceTracker {
@@ -33,6 +33,8 @@ final class FaceTracker {
         guard seen else { let c = face.confidence; face = f; face.confidence = min(1, c + 0.12); seen = true; return }
         // follow fast moves closely, hold still when the change is just tracker noise
         let move = simd_length(f.centre - face.centre) / face.scale + abs(f.roll - face.roll) * 1.5 + abs(f.scale / face.scale - 1) * 2
+        let shove = (f.centre.x - face.centre.x) / face.scale + (f.yaw - face.yaw) * 0.5 - (f.roll - face.roll) * 0.6
+        face.swaySpeed = (face.swaySpeed - max(-0.4, min(0.4, shove)) * 0.35 - face.sway * 0.14) * 0.84; face.sway = max(-0.45, min(0.45, face.sway + face.swaySpeed))
         let k = min(1, 0.30 + move * 5), slow = min(Float(0.6), 0.16 + move * 1.5)
         face.centre += (f.centre - face.centre) * k; face.roll += (f.roll - face.roll) * k
         face.scale += (f.scale - face.scale) * slow; face.yaw += (f.yaw - face.yaw) * slow; face.pitch += (f.pitch - face.pitch) * slow * 0.7
@@ -96,11 +98,12 @@ enum HeadMesh {
             var p = on(a, 0.86 + v * 0.265, 1.115); p.pos.w = 3; p.uv = SIMD4(u, v, 0, 0); return p }, 24, 4)
         return cloth + plate
     }
-    static func hair() -> [Vtx] {
-        var g = SplitMix(seed: 7), o: [Vtx] = []
+    /// Dark underlayer strips, and the individual hairs on top.
+    static func hair() -> (under: [Vtx], strands: [Vtx]) {
+        var g = SplitMix(seed: 7), o: [Vtx] = [], fine: [Vtx] = []
         func rnd(_ a: Float, _ b: Float) -> Float { Float.random(in: a...b, using: &g) }
-        func lock(_ p: [SIMD3<Float>], _ width: Float, shade: Float) {
-            let n = 22, id = rnd(0, 1)
+        func lock(_ p: [SIMD3<Float>], _ width: Float, shade: Float, hairs: Int) {
+            let n = 14, id = rnd(0, 1)
             func at(_ t: Float) -> SIMD3<Float> { // Catmull-Rom
                 let x = min(Float(p.count - 1) - 0.0001, max(0, t * Float(p.count - 1))), i = Int(x), f = x - Float(i)
                 let a = p[max(0, i - 1)], b = p[i], d = p[i + 1], e = p[min(p.count - 1, i + 2)]
@@ -108,37 +111,56 @@ enum HeadMesh {
                 var c2: SIMD3<Float> = a * 2 - b * 5; c2 += d * 4 - e
                 var v: SIMD3<Float> = b * 2 + c1 * f; v += c2 * (f * f); v += c3 * (f * f * f); return v * 0.5
             }
-            o += quad({ i, j in let t: Float = Float(i) / Float(n), q = at(t), tan = simd_normalize(at(min(1, t + 0.02)) - at(max(0, t - 0.02)))
+            if shade > 0 { o += quad({ i, j in let t: Float = Float(i) / Float(n), q = at(t), tan = simd_normalize(at(min(1, t + 0.02)) - at(max(0, t - 0.02)))
                 let radial: SIMD3<Float> = (q - c) / (r * r), out = simd_normalize(radial + SIMD3<Float>(0, 0, q.y < 0.4 ? 0.5 : 0)), w = simd_normalize(simd_cross(tan, out)), v = Float(j - 1)
-                let grow: Float = 0.6 + 0.4 * sin(min(1, t * 1.6) * .pi / 2), wide: Float = width * grow * (1 - 0.35 * t)
+                let grow: Float = 0.5 + 0.4 * sin(min(1, t * 1.6) * .pi / 2), wide: Float = width * grow * (1 - 0.35 * t)
                 var pos: SIMD3<Float> = q + w * (v * wide / 2); pos -= out * (v * v * wide * 0.12)
-                return Vtx(pos: SIMD4(pos, 1), nrm: SIMD4(simd_normalize(out + w * (v * 0.55)), 0), uv: SIMD4(t, v, id, shade)) }, n, 2)
+                return Vtx(pos: SIMD4(pos, 1), nrm: SIMD4(simd_normalize(out + w * (v * 0.55)), 0), uv: SIMD4(t, v, id, shade * 0.5)) }, n, 2) } // dark underlayer
+            guard hairs > 0 else { return }
+            let steps = 17, wave = rnd(0, 6.28), bend = rnd(0.008, 0.028)
+            for _ in 0..<hairs {
+                // each hair keeps its place in the lock, drifts a little, and gathers towards the tip
+                let side = (rnd(-1, 1) + rnd(-1, 1)) * 0.55, lift = rnd(-0.01, 0.045), end: Float = 1 - rnd(0, 1) * rnd(0, 1) * 0.42, gather = rnd(0.25, 0.75), tone = rnd(0.55, 1.35), hid = rnd(0, 1), stray: Float = rnd(0, 1) < 0.07 ? rnd(0.03, 0.10) : 0, ph = rnd(0, 6.28)
+                var line: [SIMD3<Float>] = []
+                for i in 0...steps {
+                    let t = Float(i) / Float(steps) * end, q = at(t), tan = simd_normalize(at(min(1, t + 0.02)) - at(max(0, t - 0.02)))
+                    let radial: SIMD3<Float> = (q - c) / (r * r), out = simd_normalize(radial + SIMD3<Float>(0, 0, q.y < 0.4 ? 0.5 : 0)), w = simd_normalize(simd_cross(tan, out))
+                    let spread: Float = side * width * 0.62 * (1 - gather * t * t), curl: Float = sin(t * 7 + wave) * bend * t * 2 + sin(t * 11 + ph) * 0.006 + stray * t * t * (hid - 0.3)
+                    var p: SIMD3<Float> = q + w * (spread + curl); p += out * (lift * (1 - 0.5 * t) + 0.012 + stray * t * 0.7); line.append(p)
+                }
+                func v(_ i: Int, _ s: Float) -> Vtx { let d = simd_normalize(line[min(steps, i + 1)] - line[max(0, i - 1)]); return Vtx(pos: SIMD4(line[i], 5), nrm: SIMD4(d, 0), uv: SIMD4(Float(i) / Float(steps), s, hid, tone)) }
+                for i in 0..<steps { let a = v(i, -1), b = v(i, 1), d = v(i + 1, -1), e = v(i + 1, 1); fine += [a, b, d, d, b, e] }
+            }
         }
         for s in [Float(-1), 1] {
             for i in 0..<130 { // scalp, combed from the centre part to the sides
-                let ph = (-75 + 128 * Float(i) / 129 + rnd(-2, 2)) * Float.pi / 180, k = rnd(1.05, 1.13)
+                let ph = (-75 + 128 * Float(i) / 129 + rnd(-2, 2)) * Float.pi / 180, k = rnd(1.06, 1.15)
                 var p: [SIMD3<Float>] = []
                 let wide: Float = r.x * k * 1.05 * (0.72 + 0.28 * cos(ph)), tall: Float = r.y * k * cos(ph), deep: Float = r.z * k * sin(ph)
-                for th in stride(from: Float(1), through: 92, by: 18.2) {
+                let part = rnd(0.0, 0.13)
+                for th in stride(from: Float(1), through: 92, by: 13) {
                     let a: Float = th * .pi / 180
-                    p.append(c + SIMD3<Float>(s * (wide * sin(a) - (th < 2 ? 0.07 : 0)), tall * cos(a), deep))
+                    p.append(c + SIMD3<Float>(s * (wide * sin(a) - (th < 2 ? part : 0)), tall * cos(a), deep))
                 }
-                if ph > 0.25 { p.append(SIMD3(s * rnd(1.20, 1.36), rnd(-0.7, -0.5), p.last!.z + 0.1)); p.append(SIMD3(s * rnd(1.02, 1.28), rnd(-1.75, -1.25), p.last!.z + 0.1)) }
-                else { p.append(SIMD3(s * rnd(0.98, 1.10), -0.75, p.last!.z * 0.5 - 1.0)); p.append(SIMD3(s * rnd(0.45, 0.8), -1.9, -1.85)) } // tied back
-                lock(p, rnd(0.16, 0.27), shade: rnd(0.65, 1.05))
+                if ph > 0.25 { let ear = abs(p.last!.x); p.append(SIMD3(s * ear * rnd(0.93, 0.99), rnd(-0.7, -0.5), p.last!.z + 0.1)); p.append(SIMD3(s * rnd(1.02, 1.28), rnd(-1.75, -1.25), p.last!.z + 0.1)) }
+                else { p.append(SIMD3(s * abs(p.last!.x) * rnd(0.86, 0.94), -0.75, p.last!.z * 0.5 - 1.0)); p.append(SIMD3(s * rnd(0.45, 0.8), -1.9, -1.85)) } // tied back
+                lock(p, rnd(0.16, 0.27), shade: rnd(0.65, 1.05), hairs: 19)
             }
             for i in 0..<30 { // long face-framing bangs over the headband
                 let j = Float(i) / 29, d = rnd(-0.05, 0.05)
                 let x: [Float] = [-0.03, 0.46 + d, 0.95 - 0.10 * j + d, 1.20 - 0.16 * j + d, 1.25 - 0.20 * j + d, 1.12 - 0.24 * j + rnd(-0.10, 0.10)]
-                let y: [Float] = [1.98 - 0.16 * j, 1.80 - 0.10 * j + d, 1.22 + d, 0.36, -0.62, rnd(-2.0, -1.3)]
+                let y: [Float] = [1.98 - 0.16 * j, 1.73 - 0.08 * j + d, 1.20 + d, 0.36, -0.62, rnd(-2.0, -1.3)]
                 let z: [Float] = [-0.95 + 0.62 * j, -0.36 + 0.24 * j, -0.10 + 0.22 * j, 0.02 + 0.20 * j, 0.10 + 0.18 * j, 0.20]
-                lock((0..<6).map { SIMD3<Float>(s * x[$0], y[$0], z[$0]) }, rnd(0.10, 0.21), shade: rnd(0.8, 1.25))
+                lock((0..<6).map { SIMD3<Float>(s * x[$0], y[$0], z[$0]) }, rnd(0.09, 0.20), shade: rnd(0.8, 1.25), hairs: 44)
             }
+            for i in 0..<9 { let d = rnd(-0.06, 0.06), x = 0.72 + 0.045 * Float(i) // loose wisps across the temples and cheeks
+                let px: [Float] = [-0.02, 0.40 + d, x - 0.06 + d, x + 0.10, x + 0.13 + d, x + rnd(-0.12, 0.06)], py: [Float] = [1.84, 1.60 + d, 1.12, 0.34, -0.45, rnd(-1.5, -0.7)], pz: [Float] = [-0.42, -0.10, 0.16, 0.30, 0.32, 0.28]
+                lock((0..<6).map { SIMD3<Float>(s * px[$0], py[$0], pz[$0]) }, rnd(0.04, 0.09), shade: 0, hairs: 13) }
             for _ in 0..<14 { let x = rnd(0.9, 1.3), d = rnd(-0.08, 0.08) // flyaways
                 let px: [Float] = [-0.02, 0.62 + d, x + d, x + 0.12, x - 0.05], py: [Float] = [1.98, 1.86 + d, 0.9, -0.3 + d, rnd(-1.6, -0.8)], pz: [Float] = [-0.7, -0.3, 0.08, 0.2, 0.25]
-                lock((0..<5).map { SIMD3<Float>(s * px[$0], py[$0], pz[$0]) }, 0.035, shade: 1.2) }
+                lock((0..<5).map { SIMD3<Float>(s * px[$0], py[$0], pz[$0]) }, 0.06, shade: 0, hairs: 5) }
         }
-        return o
+        return (o, fine)
     }
     struct SplitMix: RandomNumberGenerator { var seed: UInt64; mutating func next() -> UInt64 { seed &+= 0x9E3779B97F4A7C15; var z = seed; z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) &* 0x94D049BB133111EB; return z ^ (z >> 31) } }
 

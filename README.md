@@ -4,6 +4,8 @@ Turn on your camera in Discord and arrive like Itachi: 3D crows swarm in under a
 
 ![The burst](docs/burst.png)
 
+![The look](docs/look.png)
+
 ![Whole entrance](docs/preview.png)
 
 A macOS menu bar app. It passes your webcam through the effect and into the OBS Virtual Camera, which Discord uses as its camera. All processing is local.
