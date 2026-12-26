@@ -1,64 +1,85 @@
 import CoreImage
-import CoreImage.CIFilterBuiltins
-import AppKit
+import Metal
+import QuartzCore
+import MetalPerformanceShaders
 import Vision
+import simd
 
 let W = 1920, H = 1080
 let full = CGRect(x: 0, y: 0, width: W, height: H)
 let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
-func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
-    let t = min(1, max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t)
-}
+func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(1, max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
 func fitFill(_ i: CIImage) -> CIImage {
     let s = max(CGFloat(W) / i.extent.width, CGFloat(H) / i.extent.height)
-    let j = i.transformed(by: CGAffineTransform(translationX: -i.extent.minX, y: -i.extent.minY))
-        .transformed(by: CGAffineTransform(scaleX: s, y: s))
+    let j = i.transformed(by: CGAffineTransform(translationX: -i.extent.minX, y: -i.extent.minY)).transformed(by: CGAffineTransform(scaleX: s, y: s))
     return j.transformed(by: CGAffineTransform(translationX: (CGFloat(W) - j.extent.width) / 2, y: (CGFloat(H) - j.extent.height) / 2)).cropped(to: full)
 }
 
-struct Crow {
-    var start: CGPoint, target: CGPoint, exit: CGPoint
-    var from: CGPoint? = nil
-    var delay: Double, size: Double, flap: Double, phase: Double, swirl: Double, leave: Double
-}
+private struct Uniforms { var time, env, env2, flags, head, headR, eyeL, eyeR, shapeL, shapeR, skin, light: SIMD4<Float> }
 
-/// Timeline (seconds): crows gather 0-2.3, body forms 1.7-3.0, swarm bursts 2.5-4.6.
+/// Timeline (seconds): crows gather 0-2.3, the body knits together 1.7-2.9, the flock bursts 2.5-4.5.
 final class Effect {
-    static let duration = 5.0
-    let ci = CIContext(options: [.workingColorSpace: rgb, .cacheIntermediates: false])
-    private var crows: [Crow] = []
-    private var feathers: [(x: Double, y: Double, vx: Double, vy: Double, spin: Double, s: Double)] = []
+    static let duration = 5.0, blurSteps = [3, 4, 3] // back, front, near the lens
+    let ci: CIContext
+    var costume = true
     private(set) var retargetedAt: Double?
-    private lazy var noise = makeNoise()
-    private lazy var moonSky = makeSky()
-    private let layer = CGContext(data: nil, width: 1280, height: 720, bitsPerComponent: 8, bytesPerRow: 1280 * 4, space: rgb,
-        bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
-    private let seg: VNGeneratePersonSegmentationRequest = {
-        let r = VNGeneratePersonSegmentationRequest()
-        r.qualityLevel = .balanced; r.outputPixelFormat = kCVPixelFormatType_OneComponent8; return r
-    }()
+    let tracker = FaceTracker()
+    private var flock = Flock()
+    private let dev: MTLDevice, queue: MTLCommandQueue
+    private let skyP, crowP, copyP, dressP, hideP, headP, finalP: MTLRenderPipelineState
+    private let depthOn, depthOff: MTLDepthStencilState
+    private let crow, plume, occluder, cap, band, hair, instances: MTLBuffer
+    private let liveT, maskT, plateT, skyT, dressT, dressM, softT, softIn, tmp, nearBlur, msColor, msDress, msMask, depth, cloudT, badgeT: MTLTexture
+    private let layers: [MTLTexture]
+    private var outs: [MTLTexture] = [], turn = 0, frame = 0
+    private let shrink: MPSImageBilinearScale
+    private let softBlur, lensBlur: MPSImageGaussianBlur
+    private var plateID: ObjectIdentifier?, skin = SIMD4<Float>(0.15, 0.1, 0.6, 0)
+    private let seg: VNGeneratePersonSegmentationRequest = { let r = VNGeneratePersonSegmentationRequest(); r.qualityLevel = .balanced; r.outputPixelFormat = kCVPixelFormatType_OneComponent8; return r }()
     private let seq = VNSequenceRequestHandler()
 
-    func reset() {
-        retargetedAt = nil
-        crows = (0..<150).map { i in
-            let a = Double.random(in: 0..<(2 * .pi)), left = Bool.random()
-            let start = CGPoint(x: left ? -250 : Double(W) + 250, y: .random(in: 100...1200))
-            let r = Double.random(in: 0...1).squareRoot()
-            let target = CGPoint(x: 960 + cos(a) * 260 * r, y: 430 + sin(a) * 430 * r)
-            let b = atan2(target.y - 430, target.x - 960) + .random(in: -0.5...0.5)
-            let exit = CGPoint(x: 960 + cos(b) * 1900, y: 540 + sin(b) * 1500 + 250)
-            return Crow(start: start, target: target, exit: exit, delay: .random(in: 0...0.9),
-                        size: i % 12 == 0 ? .random(in: 150...230) : .random(in: 55...115), flap: .random(in: 13...20), phase: .random(in: 0...6),
-                        swirl: .random(in: 120...420) * (left ? 1 : -1), leave: 2.45 + .random(in: 0...0.75))
+    init() {
+        dev = MTLCreateSystemDefaultDevice()!; queue = dev.makeCommandQueue()!
+        ci = CIContext(mtlCommandQueue: queue, options: [.workingColorSpace: rgb, .cacheIntermediates: false])
+        let d = dev, lib: MTLLibrary
+        do { lib = try d.makeLibrary(source: shaderSource, options: nil) } catch { fatalError("shader: \(error)") }
+        func pipe(_ v: String, _ f: String, _ fmts: [MTLPixelFormat], samples: Int = 1, depth: Bool = false, cover: Bool = false, add: Bool = false, write: Bool = true) -> MTLRenderPipelineState {
+            let p = MTLRenderPipelineDescriptor(); p.vertexFunction = lib.makeFunction(name: v); p.fragmentFunction = lib.makeFunction(name: f); p.rasterSampleCount = samples
+            for (i, m) in fmts.enumerated() { let c = p.colorAttachments[i]!; c.pixelFormat = m; if !write { c.writeMask = [] }
+                if add { c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one; c.destinationRGBBlendFactor = .one; c.destinationAlphaBlendFactor = .one } }
+            if depth { p.depthAttachmentPixelFormat = .depth32Float }; p.isAlphaToCoverageEnabled = cover; p.isAlphaToOneEnabled = cover
+            return try! d.makeRenderPipelineState(descriptor: p)
         }
-        feathers = (0..<45).map { _ in (960 + .random(in: -350...350), .random(in: 300...900), .random(in: -220...220),
-                                       .random(in: -40...160), .random(in: -4...4), .random(in: 12...30)) }
+        let c8 = MTLPixelFormat.bgra8Unorm, c16 = MTLPixelFormat.rgba16Float
+        skyP = pipe("fullVS", "skyFS", [c8]); crowP = pipe("crowVS", "crowFS", [c16], samples: 4, depth: true, cover: true); copyP = pipe("fullVS", "copyFS", [c16], add: true)
+        dressP = pipe("fullVS", "dressFS", [c8, .r8Unorm], samples: 4, depth: true); hideP = pipe("headVS", "headFS", [c8, .r8Unorm], samples: 4, depth: true, write: false)
+        headP = pipe("headVS", "headFS", [c8, .r8Unorm], samples: 4, depth: true, cover: true); finalP = pipe("fullVS", "finalFS", [c8])
+        func ds(_ on: Bool) -> MTLDepthStencilState { let s = MTLDepthStencilDescriptor(); s.depthCompareFunction = on ? .less : .always; s.isDepthWriteEnabled = on; return d.makeDepthStencilState(descriptor: s)! }
+        depthOn = ds(true); depthOff = ds(false)
+        func buf(_ v: [Vtx]) -> MTLBuffer { d.makeBuffer(bytes: v, length: v.count * MemoryLayout<Vtx>.stride)! }
+        crow = buf(CrowMesh.build()); plume = buf(CrowMesh.looseFeather()); occluder = buf(HeadMesh.occluder()); cap = buf(HeadMesh.occluder(1.03, kind: 4)); band = buf(HeadMesh.band()); hair = buf(HeadMesh.hair())
+        instances = d.makeBuffer(length: 12000 * MemoryLayout<Inst>.stride, options: .storageModeShared)!
+        func tex(_ f: MTLPixelFormat, _ w: Int = W, _ h: Int = H, samples: Int = 1) -> MTLTexture {
+            let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: w, height: h, mipmapped: false); t.usage = [.renderTarget, .shaderRead, .shaderWrite]; t.storageMode = .private
+            if samples > 1 { t.textureType = .type2DMultisample; t.sampleCount = samples; t.usage = .renderTarget; t.storageMode = .memoryless }
+            return d.makeTexture(descriptor: t)!
+        }
+        liveT = tex(c8); maskT = tex(.r8Unorm, 960, 540); plateT = tex(c8); skyT = tex(c8, 960, 540); dressT = tex(c8); dressM = tex(.r8Unorm); softT = tex(.r8Unorm, 240, 135); softIn = tex(.r8Unorm, 240, 135)
+        tmp = tex(c16); nearBlur = tex(c16); layers = (0..<3).map { _ in tex(c16) }; outs = [tex(c8), tex(c8), tex(c8)]
+        msColor = tex(c16, samples: 4); msDress = tex(c8, samples: 4); msMask = tex(.r8Unorm, samples: 4); depth = tex(.depth32Float, samples: 4)
+        let badge = HeadMesh.plateImage(), cloud = HeadMesh.cloudImage(); badgeT = tex(c8, badge.width, badge.height); cloudT = tex(c8, cloud.width, cloud.height)
+        shrink = MPSImageBilinearScale(device: d); softBlur = MPSImageGaussianBlur(device: d, sigma: 13); lensBlur = MPSImageGaussianBlur(device: d, sigma: 11); softBlur.edgeMode = .clamp
+        for (g, t) in [(badge, badgeT), (cloud, cloudT)] { ci.render(CIImage(cgImage: g), to: t, commandBuffer: nil, bounds: CGRect(x: 0, y: 0, width: g.width, height: g.height), colorSpace: rgb) }
     }
 
+    /// Vision work started on the previous frame, so it can overlap with drawing.
+    private let vision = DispatchGroup()
+    private var pendingMask: CIImage?, pendingLive: CIImage?
+
+    func reset() { vision.wait(); pendingMask = nil; pendingLive = nil; retargetedAt = nil; flock = Flock() }
     /// Give GPU caches back once the entrance is over.
-    func release() { ci.clearCaches() }
+    func release() { vision.wait(); ci.clearCaches() }
 
     func mask(_ frame: CIImage) -> CIImage? {
         try? seq.perform([seg], on: frame)
@@ -67,154 +88,110 @@ final class Effect {
         return m.transformed(by: CGAffineTransform(scaleX: CGFloat(W) / m.extent.width, y: CGFloat(H) / m.extent.height))
     }
 
-    /// Move gather points onto the actual silhouette.
+    /// Send the birds to the person's actual outline.
     private func retarget(_ m: CIImage, _ t: Double) {
-        let w = 96, h = 54
-        var px = [UInt8](repeating: 0, count: w * h * 4)
-        let small = m.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / CGFloat(W), y: CGFloat(h) / CGFloat(H)))
-        ci.render(small, toBitmap: &px, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8, colorSpace: nil)
-        var pts: [CGPoint] = []
-        for y in 0..<h { for x in 0..<w where px[(y * w + x) * 4] > 128 {
-            pts.append(CGPoint(x: (Double(x) + 0.5) * 20, y: Double(H) - (Double(y) + 0.5) * 20)) } }
-        guard pts.count > 60 else { return }
-        for i in crows.indices { crows[i].from = crows[i].target; crows[i].target = pts.randomElement()! }
-        retargetedAt = t
+        let w = 96, h = 54; var px = [UInt8](repeating: 0, count: w * h * 4)
+        ci.render(m.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / CGFloat(W), y: CGFloat(h) / CGFloat(H))), toBitmap: &px, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8, colorSpace: nil)
+        var pts: [SIMD2<Float>] = []
+        for y in 0..<h { for x in 0..<w where px[(y * w + x) * 4] > 128 { pts.append(SIMD2((Float(x) + 0.5) / 48 * 1.7778 - 1.7778, 1 - (Float(y) + 0.5) / 27)) } }
+        if pts.count > 60 { flock.aim(pts, at: Float(t)); retargetedAt = t }
+    }
+    /// Room brightness and skin tone, so the costume is lit like the room and hands stay visible.
+    private func sampleLight(_ live: CIImage, _ face: Face) {
+        var px = [UInt8](repeating: 0, count: 64 * 36 * 4)
+        ci.render(live.transformed(by: CGAffineTransform(scaleX: 1 / 30, y: 1 / 30)), toBitmap: &px, rowBytes: 256, bounds: CGRect(x: 0, y: 0, width: 64, height: 36), format: .RGBA8, colorSpace: rgb)
+        func at(_ x: Int, _ y: Int) -> SIMD3<Float> { let i = (min(35, max(0, y)) * 64 + min(63, max(0, x))) * 4; return SIMD3(Float(px[i]), Float(px[i + 1]), Float(px[i + 2])) / 255 }
+        var sum = SIMD3<Float>.zero; for y in 0..<36 { for x in 0..<64 { sum += at(x, y) } }
+        let k = SIMD3<Float>(0.299, 0.587, 0.114), s = at(Int(face.cheek.x * 36), 35 - Int(face.cheek.y * 36)), amb = 0.35 + 0.35 * simd_dot(sum / 2304, k) + 0.55 * simd_dot(s, k)
+        let new = SIMD4(s.x - s.y, s.y - s.z, min(1, amb), s.x - s.y > 0.03 ? 1 : 0); skin = skin.w == 0 ? new : skin + (new - skin) * 0.4
     }
 
-    func render(t: Double, live: CIImage?, mask given: CIImage? = nil, plate: CIImage?) -> CIImage {
-        if t >= Effect.duration, let live { return live }
-        let bg0 = plate ?? moonSky
-        var out = bg0
-        if let live, t < 4 {
-            let m = given ?? mask(live)
-            if let m, retargetedAt == nil, t < 1.7 { retarget(m, t) }
-            let bgMix = plate == nil ? smooth(2.7, 3.9, t) : smooth(2.6, 3.6, t)
-            out = blend(live, over: bg0, alpha: bgMix)
-            if let m {
-                // noise-threshold reveal, black silhouette first, then colour
-                let k = 5.0, p = smooth(1.7, 2.8, t) * (1 + 1 / k)
-                let th = noise.applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: -k, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: -k, y: 0, z: 0, w: 0),
-                    "inputBVector": CIVector(x: -k, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: p * k, y: p * k, z: p * k, w: 0)
-                ]).applyingFilter("CIColorClamp")
-                let reveal = m.applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: th])
-                let light = smooth(2.3, 3.2, t)
-                let body = live.applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: light, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: light, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: light, w: 0), "inputBiasVector": CIVector(x: 0.02, y: 0.015, z: 0.02, w: 0)])
-                out = body.applyingFilter("CIBlendWithRedMask", parameters: [kCIInputBackgroundImageKey: out, kCIInputMaskImageKey: reveal])
+    func render(t: Double, live input: CIImage?, mask given: CIImage? = nil, plate: CIImage?, clock: Double = CACurrentMediaTime()) -> CIImage {
+        let intro = t < Effect.duration
+        var live = input
+        if !intro, !costume, let live { return live }
+        var m = given, f = tracker.face
+        let needMask = given == nil && (costume || t < 4.5)
+        if live != nil, costume || needMask {
+            // Vision studies the newest frame while the GPU draws the one before it: 33 ms of delay, but always aligned.
+            let newest = live!, q = DispatchQueue.global(qos: .userInteractive)
+            func look() {
+                pendingLive = newest
+                if needMask { q.async(group: vision) { [self] in pendingMask = mask(newest) } }
+                if costume { q.async(group: vision) { [self] in tracker.update(newest) } }
             }
-        } else if let live { out = live }
-        drawCrows(t)
-        if let cg = layer.makeImage() { out = CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: 1.5, y: 1.5)).composited(over: out) }
-        return out.cropped(to: full)
-    }
-
-    private func blend(_ a: CIImage, over b: CIImage, alpha: Double) -> CIImage {
-        if alpha <= 0 { return b }; if alpha >= 1 { return a }
-        return b.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: a, kCIInputTimeKey: alpha])
-    }
-
-    private func position(_ crow: Crow, _ t: Double) -> CGPoint {
-        var c = crow
-        if let f = c.from, let r = retargetedAt { // glide to the new target instead of jumping
-            let k = smooth(r, r + 0.6, t)
-            c.target = CGPoint(x: f.x + (c.target.x - f.x) * k, y: f.y + (c.target.y - f.y) * k)
+            vision.wait(); if pendingLive == nil || (needMask && pendingMask == nil) { look(); vision.wait() }
+            live = pendingLive; if needMask { m = pendingMask }
+            f = tracker.face; frame += 1; if costume, skin.w == 0 || frame % 6 == 0 { sampleLight(live!, f) }
+            look()
+        } else { vision.wait(); pendingLive = nil; pendingMask = nil }
+        if let live {
+            if let m, intro, retargetedAt == nil, t < 1.7 { retarget(m, t) }
         }
-        if t < c.leave {
-            let u = smooth(c.delay, c.delay + 1.5, t), s = sin(u * .pi) * c.swirl
-            let hover = u * 14
-            return CGPoint(x: c.start.x + (c.target.x - c.start.x) * u + sin(t * 5 + c.phase) * hover,
-                           y: c.start.y + (c.target.y - c.start.y) * u + s + cos(t * 6 + c.phase) * hover)
-        }
-        let v = (t - c.leave) / 1.35, e = v * v * 0.6 + v * 0.5
-        return CGPoint(x: c.target.x + (c.exit.x - c.target.x) * e, y: c.target.y + (c.exit.y - c.target.y) * e + sin(v * 3) * 60)
-    }
+        if !intro, f.confidence < 0.01, let live { return live }
 
-    private func drawCrows(_ t: Double) {
-        layer.saveGState(); defer { layer.restoreGState() }
-        layer.scaleBy(x: 1280 / 1920, y: 720 / 1080)
-        layer.clear(full)
-        for c in crows where t >= c.delay {
-            let p = position(c, t), q = position(c, t + 0.03)
-            let grow = t > c.leave ? 1 + (t - c.leave) * 1.3 : 1
-            if p.x < -500 || p.x > 2420 || p.y < -500 || p.y > 1600 { continue }
-            let dx = q.x - p.x, dy = q.y - p.y
-            layer.saveGState()
-            layer.translateBy(x: p.x, y: p.y)
-            layer.scaleBy(x: dx < 0 ? -1 : 1, y: 1)
-            layer.rotate(by: max(-0.8, min(0.8, atan2(dy, max(abs(dx), 6)))))
-            layer.scaleBy(x: c.size * grow / 100, y: c.size * grow / 100)
-            crow(sin(t * c.flap + c.phase))
-            layer.restoreGState()
+        let cb = queue.makeCommandBuffer()!, wear: Float = costume && live != nil ? 1 : 0
+        if let live { ci.render(live, to: liveT, commandBuffer: cb, bounds: full, colorSpace: rgb) }
+        if let m { ci.render(m.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5)), to: maskT, commandBuffer: cb, bounds: CGRect(x: 0, y: 0, width: 960, height: 540), colorSpace: rgb) }
+        let gen = smooth(0.1, 0.8, t) * (1 - smooth(2.9, 4.1, t)), burst = smooth(2.0, 2.5, t) * (1 - smooth(3.2, 4.5, t))
+        let idle = clock.truncatingRemainder(dividingBy: 11), spin = t < 4.5 ? -pow(4.5 - t, 2) * 1.5 : -smooth(0, 1.6, idle) * 2 * .pi
+        let red = SIMD3<Float>(1.0, 0.15, 0.085), light = simd_mix(SIMD3(0.42, 0.42, 0.46), red, SIMD3(repeating: plate == nil ? Float(1 - smooth(2.9, 3.9, t)) : Float(gen)))
+        let T = Float(clock.truncatingRemainder(dividingBy: 600))
+        var u = Uniforms(time: SIMD4(Float(t), T, Float(smooth(1.65, 2.9, t)), Float(smooth(2.45, 3.0, t))),
+            env: SIMD4(Float(gen), Float(smooth(0.8, 1.9, t) * (1 - smooth(2.8, 4.2, t))), live == nil ? 0 : Float(plate == nil ? smooth(2.8, 3.9, t) : smooth(2.6, 3.7, t)), Float(0.10 + burst)),
+            env2: SIMD4(Float(smooth(0, 0.6, t) * (1 - smooth(3.3, 4.7, t))) * (plate == nil ? 0.6 : 1), Float(1 - smooth(2.8, 3.3, t)), Float(spin), 0),
+            flags: SIMD4(plate == nil ? 0 : 1, wear, m == nil ? 0 : 1, live == nil ? 2 : 1),
+            head: SIMD4(f.centre.x, f.centre.y, f.scale, f.roll), headR: SIMD4(f.yaw, f.pitch, f.confidence, f.bodyRoll), eyeL: f.eyeL, eyeR: f.eyeR, shapeL: f.shapeL, shapeR: f.shapeR, skin: skin, light: SIMD4(light, plate == nil ? Float(1 - smooth(2.9, 3.9, t)) : 0.35 + 0.65 * Float(gen)))
+        let ub = MemoryLayout<Uniforms>.stride
+        func pass(_ targets: [(MTLTexture, MTLTexture?)], clear: Bool, depth z: Bool = false, _ body: (MTLRenderCommandEncoder) -> Void) {
+            let d = MTLRenderPassDescriptor()
+            for (i, x) in targets.enumerated() { let a = d.colorAttachments[i]!; a.texture = x.0; a.loadAction = clear ? .clear : .load; a.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0); a.storeAction = .store; if let r = x.1 { a.resolveTexture = r; a.storeAction = .multisampleResolve } }
+            if z { d.depthAttachment.texture = depth; d.depthAttachment.loadAction = .clear; d.depthAttachment.clearDepth = 1; d.depthAttachment.storeAction = .dontCare }
+            let e = cb.makeRenderCommandEncoder(descriptor: d)!; body(e); e.endEncoding()
         }
-        let ft = t - 2.5
-        if ft > 0 {
-            let a = 1 - smooth(1.6, 2.4, ft)
-            for f in feathers {
-                layer.saveGState(); layer.setAlpha(a)
-                layer.translateBy(x: f.x + f.vx * ft + sin(ft * 3 + f.spin) * 30, y: f.y + f.vy * ft - 130 * ft * ft)
-                layer.rotate(by: f.spin * ft)
-                let p = CGMutablePath(); p.move(to: CGPoint(x: -f.s, y: 0))
-                p.addQuadCurve(to: CGPoint(x: f.s, y: 0), control: CGPoint(x: 0, y: f.s * 0.55))
-                p.addQuadCurve(to: CGPoint(x: -f.s, y: 0), control: CGPoint(x: 0, y: -f.s * 0.35))
-                layer.setFillColor(CGColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1)); layer.addPath(p); layer.fillPath()
-                layer.restoreGState()
+        turn = (turn + 1) % outs.count; let out = outs[turn]
+
+        if live != nil { // the person, in costume
+            pass([(msDress, intro ? dressT : out), (msMask, dressM)], clear: true, depth: true) { e in
+                e.setRenderPipelineState(dressP); e.setDepthStencilState(depthOff); e.setFragmentBytes(&u, length: ub, index: 0); e.setFragmentTextures([liveT, maskT, cloudT], range: 0..<3); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                guard wear > 0, f.confidence > 0.01 else { return }
+                e.setDepthStencilState(depthOn); e.setVertexBytes(&u, length: ub, index: 1); e.setFragmentTexture(badgeT, index: 0)
+                for (b, p) in [(occluder, hideP), (cap, headP), (band, headP), (hair, headP)] { e.setRenderPipelineState(p); e.setVertexBuffer(b, offset: 0, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: b.length / MemoryLayout<Vtx>.stride) }
             }
         }
-    }
+        if intro {
+            if let plate, plateID != ObjectIdentifier(plate) { ci.render(plate, to: plateT, commandBuffer: cb, bounds: full, colorSpace: rgb); plateID = ObjectIdentifier(plate) }
+            if plate == nil { pass([(skyT, nil)], clear: true) { e in e.setRenderPipelineState(skyP); e.setFragmentBytes(&u, length: ub, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) } }
+            if live != nil, m != nil {
+                shrink.encode(commandBuffer: cb, sourceTexture: maskT, destinationTexture: softIn)
+            } else { pass([(softIn, nil)], clear: true) { _ in } }
+            softBlur.encode(commandBuffer: cb, sourceTexture: softIn, destinationTexture: softT)
 
-    /// Side-view crow facing +x, roughly 100 units long. f is wing position, -1...1.
-    private func crow(_ f: Double) {
-        func wing(_ lift: Double, _ shade: Double) {
-            let p = CGMutablePath(), l = lift
-            p.move(to: CGPoint(x: 20, y: 5))
-            p.addQuadCurve(to: CGPoint(x: 8, y: 78 * l), control: CGPoint(x: 34, y: 48 * l))
-            for (x, y) in [(-6.0, 82.0), (-19, 76), (-30, 65), (-37, 51), (-38, 36)] {
-                p.addLine(to: CGPoint(x: x, y: y * l)); p.addLine(to: CGPoint(x: x + 5, y: (y - 14) * l))
+            // motion blur: average several moments inside one shutter opening
+            let ptr = instances.contents().bindMemory(to: Inst.self, capacity: 12000); var used = 0
+            var runs: [[(Int, Int, Int, Int)]] = Array(repeating: [], count: 3)
+            for n in Set(Effect.blurSteps) { for s in 0..<n { let st = Float(t) + Float(s) / Float(n) * 0.0105, b = flock.birds(st, layerTime: Float(t)), p = flock.feathers(st, layerTime: Float(t))
+                for l in 0..<3 where Effect.blurSteps[l] == n { let a = used; for i in b[l] { ptr[used] = i; used += 1 }; let c = used; for i in p[l] { ptr[used] = i; used += 1 }; runs[l].append((a, c - a, c, used - c)) } } }
+            for l in 0..<3 {
+                pass([(layers[l], nil)], clear: true) { _ in }
+                for (a, na, c, nc) in runs[l] where na + nc > 0 {
+                    pass([(msColor, tmp)], clear: true, depth: true) { e in
+                        e.setRenderPipelineState(crowP); e.setDepthStencilState(depthOn); e.setFragmentBytes(&u, length: ub, index: 0)
+                        for (mesh, first, count) in [(crow, a, na), (plume, c, nc)] where count > 0 { e.setVertexBuffer(mesh, offset: 0, index: 0); e.setVertexBuffer(instances, offset: first * MemoryLayout<Inst>.stride, index: 1)
+                            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mesh.length / MemoryLayout<Vtx>.stride, instanceCount: count) }
+                    }
+                    pass([(layers[l], nil)], clear: false) { e in var k = 1 / Float(Effect.blurSteps[l]); e.setRenderPipelineState(copyP); e.setFragmentBytes(&k, length: 4, index: 0); e.setFragmentTexture(tmp, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
+                }
             }
-            p.addQuadCurve(to: CGPoint(x: -18, y: 2), control: CGPoint(x: -28, y: 14 * l))
-            p.closeSubpath()
-            layer.setFillColor(CGColor(red: shade, green: shade, blue: shade * 1.35, alpha: 1)); layer.addPath(p); layer.fillPath()
+            let close = runs[2].contains { $0.1 + $0.3 > 0 }
+            if close { lensBlur.encode(commandBuffer: cb, sourceTexture: layers[2], destinationTexture: nearBlur) }
+            pass([(out, nil)], clear: true) { e in
+                e.setRenderPipelineState(finalP); e.setFragmentBytes(&u, length: ub, index: 0)
+                e.setFragmentTextures([dressT, dressM, plate == nil ? skyT : plateT, layers[0], layers[1], close ? nearBlur : layers[2], softT], range: 0..<7); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            }
         }
-        let lift = f * 0.85 + 0.15
-        wing(lift * 0.8 + 0.12, 0.085)
-        let b = CGMutablePath()
-        b.move(to: CGPoint(x: 62, y: 6))
-        b.addQuadCurve(to: CGPoint(x: 38, y: 15), control: CGPoint(x: 50, y: 17))
-        b.addQuadCurve(to: CGPoint(x: -28, y: 5), control: CGPoint(x: 5, y: 15))
-        b.addLine(to: CGPoint(x: -62, y: 7)); b.addLine(to: CGPoint(x: -58, y: 0)); b.addLine(to: CGPoint(x: -64, y: -5))
-        b.addLine(to: CGPoint(x: -28, y: -5))
-        b.addQuadCurve(to: CGPoint(x: 38, y: 0), control: CGPoint(x: 10, y: -18))
-        b.addQuadCurve(to: CGPoint(x: 62, y: 6), control: CGPoint(x: 48, y: 1))
-        layer.setFillColor(CGColor(red: 0.03, green: 0.03, blue: 0.045, alpha: 1)); layer.addPath(b); layer.fillPath()
-        wing(lift, 0.045)
-        layer.setFillColor(CGColor(red: 0.85, green: 0.05, blue: 0.05, alpha: 1)); layer.fillEllipse(in: CGRect(x: 43, y: 7, width: 4, height: 4))
-    }
-
-    private func context() -> CGContext {
-        CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: rgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    }
-    private func makeNoise() -> CIImage {
-        let c = context()
-        c.setFillColor(gray: 0.5, alpha: 1); c.fill(full)
-        for _ in 0..<1400 { // feather-like flecks, biased so the body builds upward
-            let x = Double.random(in: 0...1920), y = Double.random(in: 0...1080)
-            let v = min(1, max(0, y / 1080 * 0.6 + .random(in: 0...0.4)))
-            c.saveGState(); c.translateBy(x: x, y: y); c.rotate(by: .random(in: 0...6))
-            c.setFillColor(gray: v, alpha: 1); c.fillEllipse(in: CGRect(x: -70, y: -22, width: 140, height: 44)); c.restoreGState()
-        }
-        return CIImage(cgImage: c.makeImage()!, options: [.colorSpace: NSNull()])
-    }
-    private func makeSky() -> CIImage {
-        let c = context()
-        func grad(_ cs: [(Double, Double, Double)]) -> CGGradient {
-            CGGradient(colorsSpace: rgb, colors: cs.map { CGColor(red: $0.0, green: $0.1, blue: $0.2, alpha: 1) } as CFArray, locations: nil)!
-        }
-        let m = CGPoint(x: 960, y: 650)
-        c.drawRadialGradient(grad([(0.62, 0.04, 0.05), (0.28, 0.01, 0.03), (0.05, 0, 0.01)]), startCenter: m, startRadius: 300, endCenter: m, endRadius: 1250, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        c.addEllipse(in: CGRect(x: m.x - 330, y: m.y - 330, width: 660, height: 660)); c.clip()
-        c.drawRadialGradient(grad([(0.95, 0.2, 0.14), (0.75, 0.07, 0.07)]), startCenter: m, startRadius: 0, endCenter: m, endRadius: 330, options: [])
-        return CIImage(cgImage: c.makeImage()!)
+        cb.commit(); cb.waitUntilCompleted()
+        if let e = cb.error { print("gpu:", e) }
+        return CIImage(mtlTexture: out, options: [.colorSpace: rgb])!.cropped(to: full)
     }
 }

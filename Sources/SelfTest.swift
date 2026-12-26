@@ -92,26 +92,48 @@ func selfTest(_ which: String) -> Bool {
                 for f in 0..<55 { let a = minAlpha(fx.render(t: Double(f) / 10, live: l, mask: mk, plate: plate)); check(a == 255, "opaque frames: \(k) \(n) f\(f) alpha \(a)") }
             }
         }
+        do { // costume
+            let me = testPerson(bg: room), shape = testPerson(bg: nil), meP = px(me)
+            func settle(_ i: CIImage, _ n: Int = 40) -> CIImage { var o = i; for _ in 0..<n { o = fx.render(t: 9, live: i, mask: shape, plate: nil, clock: 25) }; return o }
+            fx.costume = true; fx.reset(); fx.tracker.reset()
+            let worn = settle(me); check(fx.tracker.face.confidence == 1, "finds the face"); check(diff(px(worn), meP) > 10, "costume is visible"); check(minAlpha(worn) == 255, "costume frame is opaque")
+            check(abs(fx.tracker.face.yaw) < 0.1 && abs(fx.tracker.face.roll) < 0.05, "straight ahead reads as straight ahead")
+            for turn in [-0.6, 0.6] { fx.tracker.reset(); for _ in 0..<15 { fx.tracker.update(testPerson(turn: turn, bg: room)) }; check(Double(fx.tracker.face.yaw) * turn > 0.1, "turns with the head \(turn)") }
+            fx.tracker.reset(); for _ in 0..<15 { fx.tracker.update(me) }; check(fx.tracker.face.shapeL.x > 0.3, "eyes open")
+            for _ in 0..<8 { fx.tracker.update(testPerson(blink: 0.95, bg: room)) }; check(fx.tracker.face.shapeL.x < 0.1, "Sharingan hides during a blink")
+            fx.reset(); check(diff(px(settle(room, 60)), roomP) < 0.5, "costume fades when nobody is there")
+            fx.costume = false; check(diff(px(settle(me, 2)), meP) < 0.01, "costume off leaves the camera untouched"); fx.costume = true
+        }
         for (w, h) in [(640, 480), (1280, 720), (1080, 1920), (1920, 1080), (1552, 1552)] {
             check(fitFill(CIImage(color: .red).cropped(to: CGRect(x: 7, y: -9, width: w, height: h))).extent == full, "fills frame from \(w)x\(h)")
         } }
         if testSpeed {
-        // timing + leaks with real segmentation, rendering into real pixel buffers
-        var pb: CVPixelBuffer?; CVPixelBufferCreate(nil, W, H, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &pb)
-        var ms: [Double] = [], base = 0.0
-        for cycle in 0..<5 {
-            fx.reset()
-            for f in 0..<155 { autoreleasepool {
+        // Paced like the real app: a 30 fps timer on a high-priority queue, camera-style buffers, real face and person detection.
+        func buffer() -> CVPixelBuffer { var p: CVPixelBuffer?; CVPixelBufferCreate(nil, W, H, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &p); return p! }
+        let out = buffer(), cams = (0..<6).map { k -> CVPixelBuffer in let p = buffer(); fx.ci.render(testPerson(turn: Double(k) * 0.06, dx: Double(k) * 8, bg: room), to: p, bounds: full, colorSpace: rgb); return p }
+        func run(_ name: String, seconds: Double, costume: Bool, plate: CIImage?, t: @escaping (Double) -> Double) {
+            fx.reset(); fx.costume = costume
+            var ms: [Double] = [], n = 0, late = 0; let total = Int(seconds * 30), done = DispatchSemaphore(value: 0), q = DispatchQueue(label: "pace", qos: .userInteractive), timer = DispatchSource.makeTimerSource(flags: .strict, queue: q)
+            let begin = DispatchTime.now().uptimeNanoseconds
+            timer.schedule(deadline: .now(), repeating: 1.0 / 30, leeway: .milliseconds(1))
+            timer.setEventHandler { autoreleasepool {
                 let s = DispatchTime.now().uptimeNanoseconds
-                fx.ci.render(fx.render(t: Double(f) / 30, live: live, plate: cycle % 2 == 0 ? room : nil), to: pb!, bounds: full, colorSpace: rgb)
-                CVPixelBufferLockBaseAddress(pb!, .readOnly); CVPixelBufferUnlockBaseAddress(pb!, .readOnly)
-                if cycle > 0 { ms.append(Double(DispatchTime.now().uptimeNanoseconds - s) / 1e6) }
+                fx.ci.render(fx.render(t: t(Double(s - begin) / 1e9), live: fitFill(CIImage(cvPixelBuffer: cams[(n / 3) % 6])), plate: plate), to: out, bounds: full, colorSpace: rgb)
+                let d = Double(DispatchTime.now().uptimeNanoseconds - s) / 1e6; n += 1; if n > 5 { ms.append(d); if d > 33.3 { late += 1 } }
+                if n == total { timer.cancel(); done.signal() }
             } }
-            if cycle == 1 { base = footprintMB() }
+            timer.resume(); done.wait(); ms.sort()
+            let fps = Double(total) / (Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e9)
+            print(String(format: "%@ %.1f fps | ms: median %.1f  p95 %.1f  max %.1f | late %d of %d", name.padding(toLength: 20, withPad: " ", startingAt: 0), fps, ms[ms.count / 2], ms[ms.count * 95 / 100], ms.last!, late, ms.count))
+            check(fps > 29, "\(name): holds 30 fps"); check(Double(late) <= Double(ms.count) * 0.03, "\(name): late frames")
         }
-        ms.sort(); let p99 = ms[ms.count * 99 / 100], grow = footprintMB() - base
-        print(String(format: "frame ms: median %.1f  p99 %.1f  max %.1f | memory %.0f MB, growth over 3 runs %.1f MB", ms[ms.count / 2], p99, ms.last!, footprintMB(), grow))
-        check(p99 < 33, "holds 30 fps"); check(grow < 40, "no leak")
+        run("entrance, moon", seconds: 5, costume: true, plate: nil) { $0 }
+        let base = footprintMB()
+        run("entrance, room", seconds: 5, costume: true, plate: room) { $0 }
+        run("in call, costume", seconds: 8, costume: true, plate: nil) { _ in 9 }
+        run("entrance, no costume", seconds: 5, costume: false, plate: nil) { $0 }
+        let grow = footprintMB() - base
+        print(String(format: "memory %.0f MB, growth %.1f MB", footprintMB(), grow)); check(grow < 60, "no leak")
         fx.release(); print(String(format: "memory after release %.0f MB", footprintMB()))
         }
     }

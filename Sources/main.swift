@@ -133,6 +133,7 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     func photographRoom() { queue.async { if self.openCamera() { self.plateAt = CACurrentMediaTime() + 8 } } }
     func forgetRoom() { queue.async { try? FileManager.default.removeItem(at: plateURL); self.plate = nil } }
     func replay() { queue.async { self.fx.reset(); self.start = nil; self.released = false } }
+    func wear(_ on: Bool) { queue.async { self.fx.costume = on } }
     func switchCamera() { queue.async { if self.capture != nil { self.closeCamera(); _ = self.openCamera() } } }
     func shutdown() { queue.sync { timer?.cancel(); session?.forceStop(); closeCamera(); camQueue.sync {} } }
 }
@@ -140,12 +141,13 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let engine = Engine(), item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var status = "Starting"
+    var look: Bool { UserDefaults.standard.object(forKey: "itachiLook") as? Bool ?? true }
     func applicationDidFinishLaunching(_ n: Notification) {
         item.button?.image = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "Discord Appearances")
         let m = NSMenu(); m.delegate = self; item.menu = m
         engine.onStatus = { [unowned self] in self.status = $0 }
         AVCaptureDevice.requestAccess(for: .video) { ok in if !ok { print("camera permission denied") } }
-        engine.run()
+        engine.wear(look); engine.run()
     }
     func applicationWillTerminate(_ n: Notification) { engine.shutdown() }
     func menuNeedsUpdate(_ m: NSMenu) {
@@ -153,6 +155,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.addItem(withTitle: status, action: nil, keyEquivalent: ""); m.addItem(.separator())
         func add(_ t: String, _ a: Selector, on: Bool = false, _ obj: Any? = nil) { let i = m.addItem(withTitle: t, action: a, keyEquivalent: ""); i.target = self; i.state = on ? .on : .off; i.representedObject = obj }
         add("Replay Entrance", #selector(replay))
+        add("Itachi Look", #selector(toggleLook), on: look)
         add("Photograph Empty Room (8 s to step away)", #selector(room))
         if FileManager.default.fileExists(atPath: plateURL.path) { add("Use Red Moon Instead", #selector(moon)) }
         m.addItem(.separator())
@@ -163,6 +166,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add("Quit", #selector(quit))
     }
     @objc func replay() { engine.replay() }
+    @objc func toggleLook() { UserDefaults.standard.set(!look, forKey: "itachiLook"); engine.wear(look) }
     @objc func room() { engine.photographRoom() }
     @objc func moon() { engine.forgetRoom() }
     @objc func pick(_ i: NSMenuItem) { UserDefaults.standard.set(i.representedObject as? String, forKey: "camera"); engine.switchCamera() }
