@@ -49,7 +49,7 @@ final class Session {
     func probe(now: Double) -> Event {
         guard active else { return .none }
         lastProbe = now
-        cam.stopSink(); wait(0.05)
+        cam.stopSink(); wait(0.004) // macOS updates the flag in ~1 ms; stay under one 60 fps frame so OBS's placeholder rarely shows
         if cam.isRunning, cam.startSink() { return .none }
         active = false
         return .left
