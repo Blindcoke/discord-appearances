@@ -20,7 +20,7 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
 ## Notes
 
 - The app must be running for the effect to play. Any app that uses OBS Virtual Camera triggers it, including Discord's camera preview.
-- If macOS counts the app's own feed as camera use, it checks every 30 seconds whether anyone is still watching, so the camera may stay on for up to 30 seconds after you turn it off.
+- Discord shows a preview before a call's camera goes live. The app follows Discord's local call log (`discord-webrtc_0`) so the entrance plays again when the call itself starts, and so your camera switches off promptly. Other apps fall back to a check every 30 seconds.
 - Builds are signed ad hoc, so macOS may ask for camera access again after a rebuild.
 
 ## Tests

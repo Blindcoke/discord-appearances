@@ -26,11 +26,14 @@ final class RealCam: VirtualCam {
 final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private let queue = DispatchQueue(label: "engine", qos: .userInteractive), frames = DispatchQueue(label: "frames", qos: .userInteractive)
     private let camQueue = DispatchQueue(label: "camera") // start/stop block for up to a second
+    private let discord = DiscordLog.all()
+    private var probeAt: Double?
     private var lastOpen = 0.0, released = true
     private var timer: DispatchSourceTimer?
     private var cam: RealCam?, session: Session?, capture: AVCaptureSession?
     private let fx = Effect(), lock = NSLock()
     private var latest: CVPixelBuffer?, start: Double?, lastCheck = 0.0, lastSearch = -100.0
+    private var lead = 0.0 // empty scene first, so friends have time to connect
     private var plate: CIImage? = CIImage(contentsOf: plateURL), plateAt: Double?
     var onStatus: (String) -> Void = { _ in }
     private var status = "" { didSet { if status != oldValue { print(status); let s = status; DispatchQueue.main.async { self.onStatus(s) } } } }
@@ -53,10 +56,21 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             status = "Ready"
         }
         guard let session, let cam else { return }
+        for e in discord.flatMap({ $0.poll() }) {
+            switch e {
+            case .callCameraOn: // the preview window already used up one entrance; the call gets its own
+                if session.active { print("call camera on: replaying"); fx.reset(); start = nil; released = false; lead = 0.5 }
+            case .cameraStopped: probeAt = now + 0.4
+            }
+        }
+        if let p = probeAt, now >= p {
+            probeAt = nil
+            if session.active, session.countsSelf, session.probe(now: now) == .left { if plateAt == nil { closeCamera() }; status = "Ready"; return }
+        }
         if now - lastCheck > 0.1 {
             lastCheck = now
             switch session.tick(now: now) {
-            case .appeared: fx.reset(); start = nil; released = false; lastOpen = now; if openCamera() { status = "On air" }
+            case .appeared: fx.reset(); start = nil; lead = 0.5; released = false; lastOpen = now; if openCamera() { status = "On air" }
             case .left: if plateAt == nil { closeCamera() }; status = "Ready"
             case .none:
                 if session.active, capture == nil, now - lastOpen > 1 { lastOpen = now; if openCamera() { status = "On air" } }
@@ -70,9 +84,9 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         let live = pb.map { fitFill(CIImage(cvPixelBuffer: $0)) }
         if let at = plateAt, now >= at, let live { savePlate(live) }
         guard session.active else { return }
-        if start == nil, live != nil { start = now } // hold the opening frame until the camera delivers
+        if start == nil, live != nil { start = now + lead } // hold the opening frame until the camera delivers
         if !released, let s = start, now - s > Effect.duration + 1 { fx.release(); released = true }
-        cam.sink.send(fx.render(t: start.map { now - $0 } ?? 0, live: live, plate: plate), fx.ci)
+        cam.sink.send(fx.render(t: start.map { max(0, now - $0) } ?? 0, live: live, plate: plate), fx.ci)
     }
 
     private func openCamera() -> Bool {

@@ -37,6 +37,23 @@ func selfTest(_ which: String) -> Bool {
             for _ in 0..<700 { now += 0.1; check(s.tick(now: now) == .none, "second viewer / probes don't restart") }
             s.forceStop(); check(!c.sink && !s.active, "force stop")
         }
+        // Discord log following: lines copied from a real call
+        let on = "[2026-12-26 16:02:20.468] [111203] (engine.cpp:2502): Setting video input device: '7626645E-4425-469E-9D8B-97E0FA59AC75'\n"
+        let off = "[2026-12-26 16:02:22.424] [111203] (engine.cpp:2502): Setting video input device: 'disabled'\n"
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("da-\(UUID().uuidString).log")
+        func add(_ t: String) { let h = try! FileHandle(forWritingTo: f); h.seekToEndOfFile(); h.write(Data(t.utf8)); try! h.close() }
+        try! Data(on.utf8).write(to: f)
+        let log = DiscordLog(f)
+        check(log.poll().isEmpty, "ignores old calls")
+        add("noise\n" + on); check(log.poll() == [.callCameraOn], "call on")
+        add(off); check(log.poll() == [.cameraStopped] && log.poll().isEmpty, "call off, once")
+        add(String(on.prefix(90))); check(log.poll().isEmpty, "waits for full line")
+        add(String(on.dropFirst(90))); check(log.poll() == [.callCameraOn], "joins split line")
+        try! FileManager.default.removeItem(at: f); check(log.poll().isEmpty, "missing log")
+        try! Data(on.utf8).write(to: f); check(log.poll() == [.callCameraOn], "new log after Discord restart")
+        check(DiscordLog.parse("Setting video input device: '6C707041-05AC-0010-000D-000000000001'") == .cameraStopped, "other camera is not ours")
+        try? FileManager.default.removeItem(at: f)
+
         let c = FakeCam(countsSink: false), s = Session(c, wait: { _ in })
         c.clients = 1; check(!s.calibrate(), "no calibration while watched")
         c.failStart = true; check(s.tick(now: 0) == .none && !s.active, "sink failure is retried")
