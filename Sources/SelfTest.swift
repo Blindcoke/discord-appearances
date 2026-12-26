@@ -1,0 +1,103 @@
+import CoreImage
+import Foundation
+
+final class FakeCam: VirtualCam {
+    var clients = 0, sink = false, countsSink: Bool, failStart = false, starts = 0, stops = 0
+    init(countsSink: Bool) { self.countsSink = countsSink }
+    var isRunning: Bool { clients > 0 || (countsSink && sink) }
+    func startSink() -> Bool { if failStart { return false }; starts += 1; sink = true; return true }
+    func stopSink() { stops += 1; sink = false }
+}
+
+func footprintMB() -> Double {
+    var i = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / 4)
+    _ = withUnsafeMutablePointer(to: &i) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
+    return Double(i.phys_footprint) / 1e6
+}
+
+func selfTest(_ which: String) -> Bool {
+    var failed = 0, passed = 0
+    func check(_ ok: Bool, _ name: String) { if ok { passed += 1 } else { failed += 1; if failed < 10 { print("FAIL", name) } } }
+
+    if which == "logic" || which == "all" {
+        for counts in [false, true] {
+            let c = FakeCam(countsSink: counts), s = Session(c, wait: { _ in })
+            check(s.calibrate() && s.countsSelf == counts && !c.sink, "calibrate \(counts)")
+            check(s.tick(now: 0) == .none, "idle stays idle")
+            var now = 1.0
+            for round in 0..<50 { // camera on/off, over and over
+                c.clients = 1
+                check(s.tick(now: now) == .appeared && c.sink, "appear \(counts) \(round)")
+                for _ in 0..<100 { now += 0.1; check(s.tick(now: now) == .none, "no re-trigger") }
+                c.clients = 0; var left = 0
+                for _ in 0..<400 { now += 0.1; if s.tick(now: now) == .left { left += 1 } }
+                check(left == 1 && !c.sink && !s.active, "leaves exactly once \(counts) \(round)")
+            }
+            c.clients = 1; _ = s.tick(now: now); c.clients = 2
+            for _ in 0..<700 { now += 0.1; check(s.tick(now: now) == .none, "second viewer / probes don't restart") }
+            s.forceStop(); check(!c.sink && !s.active, "force stop")
+        }
+        let c = FakeCam(countsSink: false), s = Session(c, wait: { _ in })
+        c.clients = 1; check(!s.calibrate(), "no calibration while watched")
+        c.failStart = true; check(s.tick(now: 0) == .none && !s.active, "sink failure is retried")
+        c.failStart = false; check(s.tick(now: 0.1) == .appeared, "recovers after failure")
+        c.clients = 0; _ = s.tick(now: 1); c.clients = 1
+        check(s.tick(now: 1.2) == .none && s.tick(now: 9) == .none, "short blip ignored")
+    }
+
+    if which != "logic" {
+        let testFrames = which != "speed", testSpeed = which != "frames"
+        let fx = Effect(), room = fakeRoom(), white = CGColor(gray: 1, alpha: 1)
+        let live = fakePerson(CGColor(red: 0.2, green: 0.35, blue: 0.6, alpha: 1), CGColor(red: 0.85, green: 0.65, blue: 0.52, alpha: 1), bg: room)
+        let m = fakePerson(white, white, bg: nil), empty = CIImage(color: .black).cropped(to: full)
+        func px(_ i: CIImage) -> [UInt8] { // 64x36 thumbnail
+            var b = [UInt8](repeating: 0, count: 64 * 36 * 4)
+            fx.ci.render(i.transformed(by: CGAffineTransform(scaleX: 1 / 30, y: 1 / 30)), toBitmap: &b, rowBytes: 256, bounds: CGRect(x: 0, y: 0, width: 64, height: 36), format: .RGBA8, colorSpace: rgb); return b
+        }
+        func diff(_ a: [UInt8], _ b: [UInt8]) -> Double { zip(a, b).reduce(0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(a.count) }
+        let liveP = px(live), roomP = px(room)
+        /// Smallest alpha anywhere in the full-resolution frame.
+        func minAlpha(_ i: CIImage) -> UInt8 {
+            var b = [UInt8](repeating: 0, count: W * H * 4)
+            fx.ci.render(i, toBitmap: &b, rowBytes: W * 4, bounds: full, format: .RGBA8, colorSpace: rgb)
+            var lo: UInt8 = 255; for k in stride(from: 3, to: b.count, by: 4) where b[k] < lo { lo = b[k] }; return lo
+        }
+        if testFrames { for (n, plate) in [("room", room as CIImage?), ("moon", nil)] {
+            fx.reset()
+            check(n == "moon" || diff(px(fx.render(t: 0, live: live, mask: m, plate: plate)), roomP) < 1, "person hidden at start")
+            for f in 1...30 { _ = px(fx.render(t: Double(f) / 30, live: live, mask: m, plate: plate)) }
+            check(fx.retargetedAt != nil, "crows aim at the person")
+            check(diff(px(fx.render(t: 2.0, live: live, mask: m, plate: plate)), liveP) > 8, "crows visible mid-effect")
+            check(diff(px(fx.render(t: Effect.duration, live: live, mask: m, plate: plate)), liveP) < 0.5, "ends on the untouched camera image")
+            check(diff(px(fx.render(t: Effect.duration - 0.03, live: live, mask: m, plate: plate)), liveP) < 1.5, "no jump at the end")
+            for (k, l, mk) in [("no camera", nil, nil), ("nobody in frame", live, empty)] as [(String, CIImage?, CIImage?)] {
+                fx.reset()
+                for f in 0..<55 { let a = minAlpha(fx.render(t: Double(f) / 10, live: l, mask: mk, plate: plate)); check(a == 255, "opaque frames: \(k) \(n) f\(f) alpha \(a)") }
+            }
+        }
+        for (w, h) in [(640, 480), (1280, 720), (1080, 1920), (1920, 1080), (1552, 1552)] {
+            check(fitFill(CIImage(color: .red).cropped(to: CGRect(x: 7, y: -9, width: w, height: h))).extent == full, "fills frame from \(w)x\(h)")
+        } }
+        if testSpeed {
+        // timing + leaks with real segmentation, rendering into real pixel buffers
+        var pb: CVPixelBuffer?; CVPixelBufferCreate(nil, W, H, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &pb)
+        var ms: [Double] = [], base = 0.0
+        for cycle in 0..<5 {
+            fx.reset()
+            for f in 0..<155 { autoreleasepool {
+                let s = DispatchTime.now().uptimeNanoseconds
+                fx.ci.render(fx.render(t: Double(f) / 30, live: live, plate: cycle % 2 == 0 ? room : nil), to: pb!, bounds: full, colorSpace: rgb)
+                CVPixelBufferLockBaseAddress(pb!, .readOnly); CVPixelBufferUnlockBaseAddress(pb!, .readOnly)
+                if cycle > 0 { ms.append(Double(DispatchTime.now().uptimeNanoseconds - s) / 1e6) }
+            } }
+            if cycle == 1 { base = footprintMB() }
+        }
+        ms.sort(); let p99 = ms[ms.count * 99 / 100], grow = footprintMB() - base
+        print(String(format: "frame ms: median %.1f  p99 %.1f  max %.1f | memory %.0f MB, growth over 3 runs %.1f MB", ms[ms.count / 2], p99, ms.last!, footprintMB(), grow))
+        check(p99 < 33, "holds 30 fps"); check(grow < 40, "no leak")
+        fx.release(); print(String(format: "memory after release %.0f MB", footprintMB()))
+        }
+    }
+    print("\(which): \(passed) passed, \(failed) failed")
+    return failed == 0
+}
