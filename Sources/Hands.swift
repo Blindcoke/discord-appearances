@@ -4,7 +4,8 @@ import simd
 
 /// One hand in "frame heights" (y up), the same space as `Face`.
 struct Hand {
-    enum Pose { case other, palm, seal }  // open hand; index and middle finger raised together
+    /// Open palm; two fingers together (Itachi); three fingers up (Kagune); thumb pressing bent index finger (Kaneki knuckle crack).
+    enum Pose { case other, palm, seal, kagune, crack }
     var joints: [VNHumanHandPoseObservation.JointName: SIMD2<Float>] = [:]
     var palm = SIMD2<Float>.zero, size: Float = 0, pose = Pose.other
 
@@ -28,11 +29,20 @@ struct Hand {
             let spread = simd_distance(joints[.indexTip]!, joints[.littleTip]!) / size
             let thumbOut = joints[.thumbTip].map { simd_distance($0, index) / size > 0.45 } ?? false
             if spread > 0.6, thumbOut { pose = .palm }
+        } else if up[0], up[1], up[2], !up[3] {
+            let a = simd_normalize(joints[.indexTip]! - joints[.indexMCP]!)
+            if a.y > 0.45 { pose = .kagune }
         } else if up[0], up[1], down[2], down[3] {
             // together, unlike a peace sign
             let a = simd_normalize(joints[.indexTip]! - joints[.indexMCP]!)
             let b = simd_normalize(joints[.middleTip]! - joints[.middleMCP]!)
             if simd_dot(a, b) > cos(0.24), a.y > 0.6 { pose = .seal }
+        } else if !up[0], let thumbTip = joints[.thumbTip] {
+            // Kaneki one-handed finger crack: thumb pressing against the bent index finger while other fingers stay open
+            let othersUp = (up[1] ? 1 : 0) + (up[2] ? 1 : 0) + (up[3] ? 1 : 0)
+            let targets = [joints[.indexPIP], joints[.indexDIP], joints[.indexTip]].compactMap { $0 }
+            let pressing = targets.contains { simd_distance(thumbTip, $0) < size * 0.44 }
+            if othersUp >= 2, pressing { pose = .crack }
         }
     }
     private func straight(_ f: [VNHumanHandPoseObservation.JointName], _ wrist: SIMD2<Float>) -> Bool {
@@ -75,33 +85,59 @@ struct Hand {
 
 /// Turns noisy poses into deliberate signs: a pose must be held, and let go before it counts again.
 struct SignReader {
+    enum Sign { case seal, crack, kagune }
     static let hold = 0.4
     private(set) var ball: (at: SIMD2<Float>, size: Float)?  // open palm being held up
-    private var last: Double?, sealFor = 0.0, palmFor = 0.0, palmGone = 0.0, armed = true
+    private var last: Double?, palmFor = 0.0, palmGone = 0.0
+    private var held: [Sign: Double] = [:], armed: [Sign: Bool] = [.seal: true, .crack: true, .kagune: true]
     private var lastPalm: SIMD2<Float>?
 
-    /// Returns true at the moment the two-finger sign is recognised.
-    mutating func read(_ hands: [Hand], face: Face, at now: Double) -> Bool {
+    /// Returns which held gesture just fired (if any): two fingers (Itachi), knuckle crack (Kaneki), or three fingers (Kagune).
+    mutating func read(_ hands: [Hand], face: Face, at now: Double) -> Sign? {
         let dt = min(0.1, max(0, now - (last ?? now)))
         last = now
         func nearFace(_ h: Hand) -> Bool {
-            guard face.confidence > 0.3, let tip = h.joints[.indexTip] else { return true }
+            guard face.confidence > 0.3, let tip = h.joints[.indexTip] ?? h.joints[.middleTip] else { return true }
             let d = (tip - face.centre) / face.scale
-            return abs(d.x) < 3.2 && d.y > -5 && d.y < 3
+            return abs(d.x) < 4.5 && d.y > -5.5 && d.y < 3.5
         }
-        let seal = hands.contains { $0.pose == .seal && nearFace($0) }
-        sealFor = seal ? sealFor + dt : max(0, sealFor - dt)
-        if sealFor == 0 { armed = true }
-        sealFor = min(sealFor, SignReader.hold + 0.2)
-        let fired = armed && sealFor >= SignReader.hold
-        if fired { armed = false }
+        // Two-handed Kaneki finger crack: one hand's thumb/index pressing the other hand's index knuckle/tip
+        var twoHandCrack = false
+        if hands.count >= 2 {
+            let a = hands[0]
+            let b = hands[1]
+            let reach = max(a.size, b.size) * 0.46
+            func presses(_ pusher: Hand, _ target: Hand) -> Bool {
+                let pPts = [pusher.joints[.thumbTip], pusher.joints[.indexTip]].compactMap { $0 }
+                let tPts = [target.joints[.indexPIP], target.joints[.indexDIP], target.joints[.indexTip]].compactMap { $0 }
+                return pPts.contains { p in tPts.contains { simd_distance(p, $0) < reach } }
+            }
+            twoHandCrack = (nearFace(a) || nearFace(b)) && (presses(a, b) || presses(b, a))
+        }
+        let active: [(Sign, Bool)] = [
+            (.crack, twoHandCrack || hands.contains { $0.pose == .crack && nearFace($0) }),
+            (.kagune, !twoHandCrack && hands.contains { $0.pose == .kagune }),
+            (.seal, !twoHandCrack && hands.contains { $0.pose == .seal && nearFace($0) }),
+        ]
+        var fired: Sign?
+        for (sign, on) in active {
+            var dur = held[sign] ?? 0
+            dur = on ? dur + dt : max(0, dur - dt)
+            if dur == 0 { armed[sign] = true }
+            dur = min(dur, SignReader.hold + 0.2)
+            held[sign] = dur
+            if fired == nil, armed[sign] == true, dur >= SignReader.hold {
+                armed[sign] = false
+                fired = sign
+            }
+        }
 
         // the hand already holding the ball keeps it
         let near = lastPalm ?? .zero
         let open = hands.filter { $0.pose == .palm }.min {
             lastPalm == nil ? $0.size > $1.size : simd_distance($0.palm, near) < simd_distance($1.palm, near)
         }
-        if let open {
+        if let open, !twoHandCrack {
             let speed = lastPalm.map { simd_distance($0, open.palm) / open.size / Float(max(dt, 0.01)) } ?? 0
             if ball != nil {
                 let k = min(1, 0.45 + speed * 0.08)

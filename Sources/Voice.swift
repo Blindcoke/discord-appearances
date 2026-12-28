@@ -3,43 +3,106 @@ import Speech
 
 /// The words that can be spoken, and how to find them in a transcript.
 enum Spell: CaseIterable {
-    case amaterasu, tsukuyomi, sharingan
+    case amaterasu, tsukuyomi, sharingan, itachi, kaneki, kagune, countdown
     var power: Effect.Power {
         switch self {
         case .amaterasu: .blackFlames
         case .tsukuyomi: .redMoon
         case .sharingan: .eyes
+        case .itachi: .becomeItachi
+        case .kaneki: .becomeKaneki
+        case .kagune: .kagune
+        case .countdown: .kakugan
         }
     }
-    static let hints = ["Amaterasu", "アマテラス", "天照", "Tsukuyomi", "ツクヨミ", "月読", "Sharingan", "シャリンガン", "写輪眼"]
+    static let hints = [
+        "Amaterasu", "アマテラス", "天照", "Tsukuyomi", "ツクヨミ", "月読", "Sharingan", "シャリンガン", "写輪眼",
+        "Itachi", "イタチ", "Итачи",
+        "Kaneki", "カネキ", "金木", "Я гуль", "Токийский гуль", "Канеки", "Канеки Кен",
+        "Kagune", "カグネ", "赫子", "Кагуне", "Кагунэ", "Ринкаку",
+        "Oshiete yo", "教えてよ", "千引く七", "1000 минус 7", "тысяча минус семь", "Ошиете йо",
+    ]
 
     /// English recognition writes the word many ways ("I'm a terrasu", "Emmaaterasu"), so match its sounds.
     private static let burning = try! NSRegularExpression(
         pattern: "(^| )(i|e|a|o|u)+h?m+ ?(a|e|i|o|u)*h? ?t+h? ?(a|e|i)+h? ?r+ ?(a|e|i|o)+h? ?s+h? ?(u|o|oo|ue|ew|uh|you)( |$)")
+    private static let subtractRu = try! NSRegularExpression(pattern: "(1000|тысяч[аиу]?|тыщ[аиу]?) ?(минус|-) ?(7|семь)")
+    private static let subtractEn = try! NSRegularExpression(pattern: "(1000|thousand) ?(minus|-) ?(7|seven)")
     static func heard(english s: String) -> [Spell] {
-        let t = String(s.lowercased().compactMap { $0.isLetter || $0 == " " ? $0 : nil })
+        let cleaned = s.lowercased().replacingOccurrences(of: ",", with: "").replacingOccurrences(of: "−", with: "-")
+        let t = String(cleaned.compactMap { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" ? $0 : nil })
+        let words = t.replacingOccurrences(of: "-", with: " ")
         var out: [Spell] = []
-        if burning.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil { out.append(.amaterasu) }
-        if ["tsukuyomi", "tsukiyomi", "sukuyomi", "tsukoyomi"].contains(where: t.contains) { out.append(.tsukuyomi) }
+        if burning.firstMatch(in: words, range: NSRange(words.startIndex..., in: words)) != nil { out.append(.amaterasu) }
+        if ["tsukuyomi", "tsukiyomi", "sukuyomi", "tsukoyomi"].contains(where: words.contains) { out.append(.tsukuyomi) }
         // not "sharing an" or "sharing again", which people say all the time
-        if ["sharingan", "sharinghan", "sharin gan", "shareen gan", "shareen han", "sharingon"].contains(where: t.contains) {
+        if ["sharingan", "sharinghan", "sharin gan", "shareen gan", "shareen han", "sharingon"].contains(where: words.contains) {
             out.append(.sharingan)
+        }
+        if ["itachi", "hitachi", "etachi", "itachee"].contains(where: { " \(words) ".contains(" \($0) ") }) {
+            out.append(.itachi)
+        }
+        if ["kaneki", "kanaki", "kaneky", "kaneke", "keneki", "conneki", "koneki", "kaniki", "caneki"].contains(where: words.contains) {
+            out.append(.kaneki)
+        }
+        if ["kagune", "kagunay", "kaguni", "kaguna", "cagune", "cagunay", "kagoonay", "kagoon", "kagu nay", "kagone", "rinkaku"]
+            .contains(where: words.contains)
+        {
+            out.append(.kagune)
+        }
+        if ["oshiete", "oshiyete", "oshite yo", "oshieteyo", "oshete yo"].contains(where: words.contains)
+            || subtractEn.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+        {
+            out.append(.countdown)
         }
         return out
     }
     static func heard(japanese s: String) -> [Spell] {
         let t = s.applyingTransform(.hiraganaToKatakana, reverse: false)!.filter { !$0.isWhitespace && $0 != "ー" && $0 != "・" }
+            .replacingOccurrences(of: ",", with: "").replacingOccurrences(of: "−", with: "-")
         let spellings: [Spell: [String]] = [
             .amaterasu: ["アマテラス", "アマテラズ", "アマデラス", "アバテラス", "天照", "天テラス"],
             .tsukuyomi: ["ツクヨミ", "ツキヨミ", "ツクユミ", "月読", "月詠"],
             // this model also writes "sharing again" as "Sharingan" or シャリンガン, so only the real spelling counts
             .sharingan: ["写輪眼"],
+            .itachi: ["イタチ", "鼬"],
+            .kaneki: ["カネキ", "金木", "東京喰種", "東京グル"],
+            .kagune: ["カグネ", "赫子", "カグネイ", "リンカク"],
+            .countdown: ["1000引ク7", "千引ク七", "1000マイナス7", "千マイナス七", "センヒクナナ", "1000-7", "教エテヨ", "オシエテヨ"],
         ]
         return allCases.filter { spellings[$0]!.contains(where: t.contains) }
     }
+    static func heard(russian s: String) -> [Spell] {
+        let cleaned = s.lowercased()
+            .replacingOccurrences(of: "ё", with: "е")
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: "−", with: "-")
+            .replacingOccurrences(of: "–", with: "-")
+        let t = String(cleaned.compactMap { $0.isLetter || $0.isNumber || $0 == " " || $0 == "-" ? $0 : nil })
+        let words = t.replacingOccurrences(of: "-", with: " ")
+        var out: [Spell] = []
+        if ["аматерасу", "аматэрасу"].contains(where: words.contains) { out.append(.amaterasu) }
+        if ["цукуеми", "цукуйоми", "цукиями", "цукиеми"].contains(where: words.contains) { out.append(.tsukuyomi) }
+        if ["шаринган", "сяринган"].contains(where: words.contains) { out.append(.sharingan) }
+        if ["итачи", "итати"].contains(where: { " \(words) ".contains(" \($0) ") }) { out.append(.itachi) }
+        if ["канеки", "канэки", "конеки", "каники", "токийский гуль", "токийского гуля"].contains(where: words.contains)
+            || ["я гуль", "я же гуль", "я настоящий гуль"].contains(where: { " \(words) ".contains(" \($0) ") })
+        {
+            out.append(.kaneki)
+        }
+        if ["кагуне", "кагунэ", "кагуни", "кагуна", "кагуны", "ринкаку", "ринкака"].contains(where: words.contains) {
+            out.append(.kagune)
+        }
+        if subtractRu.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
+            || ["ошиете", "осиете", "ошиэтэ", "осиэтэ", "ошиета", "ошиетее"].contains(where: words.contains)
+        {
+            out.append(.countdown)
+        }
+        return out
+    }
 }
 
-/// Listens for the word on this Mac only: Apple's English and Japanese models run side by side, and nothing is recorded.
+/// Listens for the word on this Mac only: Apple's English, Japanese and Russian models run side by side, and nothing is recorded.
 @available(macOS 26, *)
 final class WordSpotter: @unchecked Sendable {  // state is guarded by `lock` or used from one thread
     private let modules: [(DictationTranscriber, (String) -> [Spell])]
@@ -57,7 +120,7 @@ final class WordSpotter: @unchecked Sendable {  // state is guarded by `lock` or
                 reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
         }
         var ready: [(DictationTranscriber, (String) -> [Spell])] = []
-        for (id, test) in [("en-US", Spell.heard(english:)), ("ja-JP", Spell.heard(japanese:))] {
+        for (id, test) in [("en-US", Spell.heard(english:)), ("ja-JP", Spell.heard(japanese:)), ("ru-RU", Spell.heard(russian:))] {
             let m = make(id)
             do {
                 if let r = try await AssetInventory.assetInstallationRequest(supporting: [m]) { try await r.downloadAndInstall() }
