@@ -14,6 +14,10 @@ if let i = args.firstIndex(of: "--powers"), i + 1 < args.count {
     renderPowers(to: args[i + 1])
     exit(0)
 }
+if let i = args.firstIndex(of: "--kaneki"), i + 1 < args.count {
+    renderKaneki(to: args[i + 1])
+    exit(0)
+}
 if let i = args.firstIndex(of: "--selftest") { exit(selfTest(i + 1 < args.count ? args[i + 1] : "all") ? 0 : 1) }
 if args.contains("--status") {
     if let d = obsDevice() {
@@ -331,6 +335,7 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
     func watchHands(_ on: Bool) { queue.async { self.fx.handSigns = on } }
     func cast(_ p: Effect.Power) { queue.async { self.fx.cast(p) } }
+    var isKaneki: Bool { queue.sync { fx.kaneki } }
     func wear(_ on: Bool) { queue.async { self.fx.costume = on } }
     func switchCamera() {
         queue.async {
@@ -382,10 +387,17 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.representedObject = obj
         }
         add("Replay Entrance", #selector(replay))
-        add("Scatter into Crows", #selector(crows))
-        add("Amaterasu", #selector(flames))
-        add("Tsukuyomi", #selector(redMoon))
-        add("Sharingan", #selector(eyes))
+        if engine.isKaneki {
+            add("Unleash Kagune", #selector(kagune))
+            add("1000 Minus 7", #selector(kakugan))
+            add("Return to Itachi", #selector(becomeItachi))
+        } else {
+            add("Scatter into Crows", #selector(crows))
+            add("Amaterasu", #selector(flames))
+            add("Tsukuyomi", #selector(redMoon))
+            add("Sharingan", #selector(eyes))
+            add("Become Kaneki", #selector(becomeKaneki))
+        }
         m.addItem(.separator())
         add("Hand Signs", #selector(toggleSigns), on: signs)
         if #available(macOS 26, *) {
@@ -408,6 +420,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func replay() { engine.replay() }
     @objc func crows() { engine.cast(.crows) }
+    @objc func kagune() { engine.cast(.kagune) }
+    @objc func kakugan() { engine.cast(.kakugan) }
+    @objc func becomeKaneki() { engine.cast(.becomeKaneki) }
+    @objc func becomeItachi() { engine.cast(.becomeItachi) }
     @objc func flames() { engine.cast(.blackFlames) }
     @objc func redMoon() { engine.cast(.redMoon) }
     @objc func eyes() { engine.cast(.eyes) }
