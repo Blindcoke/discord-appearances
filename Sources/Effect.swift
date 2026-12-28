@@ -59,7 +59,8 @@ final class Effect {
     private(set) var retargetedAt: Double?
     let tracker = FaceTracker(), hands = HandTracker()
     private var signs = SignReader()
-    private var burstAt: Double?, returning = false, spell: (kind: Power, at: Double)?, ballAge = 0.0, lastClock: Double?
+    private var burstAt: Double?, returning = false, returnToItachi = false, spell: (kind: Power, at: Double)?, ballAge = 0.0,
+        lastClock: Double?
     private var ball = SIMD4<Float>.zero, focus: SIMD2<Float>?
     private(set) var gpuTime = 0.0, visionWait = 0.0  // seconds spent on the last frame
     private(set) var ballLevel = 0.0  // 0 no fireball, 1 full size
@@ -236,6 +237,8 @@ final class Effect {
         retargetedAt = nil
         flock = Flock()
         burstAt = nil
+        returning = false
+        returnToItachi = false
         spell = nil
         kaneki = false
         changeAt = nil
@@ -301,16 +304,12 @@ final class Effect {
                     focus = nil
                 }
             } else if w == .becomeItachi {
-                if kaneki {
-                    changeToKaneki = false
-                    changeAt = clock
-                } else {
-                    // Already Itachi: do NOT switch — play Itachi's signature crow scatter
-                    burstAt = clock
-                    flock = Flock()
-                    retargetedAt = nil
-                    returning = false
-                }
+                // Switching from Kaneki to Itachi uses Itachi's own 3D crow swarm & blood-moon burst (never Kaneki's glass shatter)
+                returnToItachi = kaneki
+                burstAt = clock
+                flock = Flock()
+                retargetedAt = nil
+                returning = false
             } else if kaneki || w == .kagune || w == .kakugan {  // each look has its own powers
                 if kaneki {
                     if w == .kagune {
@@ -349,6 +348,10 @@ final class Effect {
             if !returning {
                 returning = true
                 retargetedAt = nil
+                if returnToItachi {
+                    kaneki = false
+                    returnToItachi = false
+                }
             }
             return (0.25 + (b - Effect.vanish) * 1.25, false)
         }

@@ -35,7 +35,7 @@ Switch back to **Itachi** by holding **two fingers up together**, saying **"Ит
 | **Knuckle-crack gesture**, or say **"1000 минус 7"** / **"Ошиете йо"** / **"Oshiete yo"** | The camera rushes into your glowing Kakugan eye in stark black-and-white noir with crimson veins |
 | Hold **three fingers up** (index, middle, ring), or say **"Кагуне"** / **"Ринкаку"** | Four animated crimson Rinkaku kagune tentacles erupt behind you for 9 seconds |
 | Hold an **open palm** still, facing the camera | A crimson Rinkaku kagune claw rises over your hand and leans with it |
-| Hold **two fingers up, together**, or say **"Итачи"** | Shatters back into Itachi |
+| Hold **two fingers up, together**, or say **"Итачи"** | 3D crows swarm in and burst apart to return you to Itachi |
 
 The Itachi powers are off while Kaneki is here.
 
