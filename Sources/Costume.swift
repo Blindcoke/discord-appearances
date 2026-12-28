@@ -162,7 +162,7 @@ enum HeadMesh {
             { i, j in
                 let a = (Float(i) / 40 - 0.5) * 4.0
                 let v = Float(j) / 4 * 2 - 1
-                var p = on(a, 0.86 + v * 0.31, 1.075 + 0.012 * (1 - v * v))
+                var p = on(a, 0.90 + v * 0.255, 1.06 + 0.010 * (1 - v * v))
                 p.pos.w = 2
                 p.uv = SIMD4(a, v, 0, 0)
                 return p
@@ -171,21 +171,21 @@ enum HeadMesh {
             { i, j in
                 let u = Float(i) / 24
                 let v = Float(j) / 4 * 2 - 1
-                let a = (u - 0.5) * 1.42
-                var p = on(a, 0.86 + v * 0.265, 1.115)
+                let a = (u - 0.5) * 1.38
+                var p = on(a, 0.90 + v * 0.215, 1.095)
                 p.pos.w = 3
                 p.uv = SIMD4(u, v, 0, 0)
                 return p
             }, 24, 4)
         return cloth + plate
     }
-    /// Dark underlayer strips, and the individual hairs on top.
-    static func hair() -> (under: [Vtx], strands: [Vtx]) {
-        var g = SplitMix(seed: 7)
+    /// Underlayer locks and fine individual hairs on top, with sharp anime tip tapering.
+    static func hair(kaneki: Bool = false) -> (under: [Vtx], strands: [Vtx]) {
+        var g = SplitMix(seed: kaneki ? 41 : 17)
         var o: [Vtx] = []
         var fine: [Vtx] = []
         func rnd(_ a: Float, _ b: Float) -> Float { Float.random(in: a...b, using: &g) }
-        func lock(_ p: [SIMD3<Float>], _ width: Float, shade: Float, hairs: Int) {
+        func lock(_ p: [SIMD3<Float>], _ width: Float, shade: Float, hairs: Int, taper: Float = 0.72) {
             let n = 14
             let id = rnd(0, 1)
             func at(_ t: Float) -> SIMD3<Float> {  // Catmull-Rom
@@ -215,27 +215,26 @@ enum HeadMesh {
                         let out = simd_normalize(radial + SIMD3<Float>(0, 0, q.y < 0.4 ? 0.5 : 0))
                         let w = simd_normalize(simd_cross(tan, out))
                         let v = Float(j - 1)
-                        let grow: Float = 0.5 + 0.4 * sin(min(1, t * 1.6) * .pi / 2)
-                        let wide: Float = width * grow * (1 - 0.35 * t)
+                        let grow: Float = 0.52 + 0.48 * sin(min(1, t * 1.8) * .pi / 2)
+                        let wide: Float = width * grow * max(0.04, 1 - taper * pow(t, 1.45))
                         var pos: SIMD3<Float> = q + w * (v * wide / 2)
-                        pos -= out * (v * v * wide * 0.12)
+                        pos -= out * (v * v * wide * 0.14)
                         return Vtx(
                             pos: SIMD4(pos, 1), nrm: SIMD4(simd_normalize(out + w * (v * 0.55)), 0), uv: SIMD4(t, v, id, shade * 0.5))
                     }, n, 2)
-            }  // dark underlayer
+            }
             guard hairs > 0 else { return }
-            let steps = 17
+            let steps = 16
             let wave = rnd(0, 6.28)
-            let bend = rnd(0.008, 0.028)
+            let bend = rnd(0.006, 0.022)
             for _ in 0..<hairs {
-                // each hair keeps its place in the lock, drifts a little, and gathers towards the tip
-                let side = (rnd(-1, 1) + rnd(-1, 1)) * 0.55
-                let lift = rnd(-0.01, 0.045)
-                let end: Float = 1 - rnd(0, 1) * rnd(0, 1) * 0.42
-                let gather = rnd(0.25, 0.75)
+                let side = (rnd(-1, 1) + rnd(-1, 1)) * 0.52
+                let lift = rnd(-0.008, 0.036)
+                let end: Float = 1 - rnd(0, 1) * rnd(0, 1) * 0.34
+                let gather = min(0.92, 0.38 + taper * 0.52)
                 let tone = rnd(0.55, 1.35)
                 let hid = rnd(0, 1)
-                let stray: Float = rnd(0, 1) < 0.07 ? rnd(0.03, 0.10) : 0
+                let stray: Float = rnd(0, 1) < 0.05 ? rnd(0.02, 0.07) : 0
                 let ph = rnd(0, 6.28)
                 var line: [SIMD3<Float>] = []
                 for i in 0...steps {
@@ -245,10 +244,10 @@ enum HeadMesh {
                     let radial: SIMD3<Float> = (q - c) / (r * r)
                     let out = simd_normalize(radial + SIMD3<Float>(0, 0, q.y < 0.4 ? 0.5 : 0))
                     let w = simd_normalize(simd_cross(tan, out))
-                    let spread: Float = side * width * 0.62 * (1 - gather * t * t)
-                    let curl: Float = sin(t * 7 + wave) * bend * t * 2 + sin(t * 11 + ph) * 0.006 + stray * t * t * (hid - 0.3)
+                    let spread: Float = side * width * 0.56 * max(0.05, 1 - gather * pow(t, 1.5))
+                    let curl: Float = sin(t * 7 + wave) * bend * t * 1.8 + sin(t * 11 + ph) * 0.005 + stray * t * t * (hid - 0.3)
                     var p: SIMD3<Float> = q + w * (spread + curl)
-                    p += out * (lift * (1 - 0.5 * t) + 0.012 + stray * t * 0.7)
+                    p += out * (lift * (1 - 0.5 * t) + 0.012 + stray * t * 0.6)
                     line.append(p)
                 }
                 func v(_ i: Int, _ s: Float) -> Vtx {
@@ -264,57 +263,467 @@ enum HeadMesh {
                 }
             }
         }
+        if kaneki {  // Kaneki Ken: sleek, sharp-layered platinum-white anime haircut with sweeping pointed bangs
+            let part: Float = 0.24
+            for s in [Float(-1), 1] {
+                for i in 0..<104 {  // sleek, masculine layered crown covering the temples/ears cleanly
+                    let ph = (-72 + 130 * Float(i) / 103 + rnd(-3, 3)) * Float.pi / 180
+                    let k = rnd(1.05, 1.14)
+                    let wide: Float = r.x * k * 1.04 * (0.78 + 0.22 * cos(ph))
+                    let tall: Float = r.y * k * cos(ph)
+                    let deep: Float = r.z * k * sin(ph)
+                    let overlap = rnd(0.08, 0.22)
+                    var p: [SIMD3<Float>] = []
+                    for th in stride(from: Float(0), through: 88, by: 14) {
+                        let a: Float = th * .pi / 180
+                        let x0 = s * (wide * sin(a) - (th < 5 ? overlap : 0)) + part * cos(a) * cos(a)
+                        p.append(c + SIMD3<Float>(x0, tall * cos(a), deep))
+                    }
+                    let ear = abs(p.last!.x)
+                    let z = p.last!.z
+                    if ph > 0.14 {  // sharp layered cheek/temple locks hugging the face cleanly over the ears
+                        p.append(SIMD3(s * ear * rnd(0.92, 1.00), rnd(-0.55, -0.25), z + 0.16))
+                        p.append(SIMD3(s * ear * rnd(0.76, 0.90), rnd(-1.24, -0.78), z + 0.24))
+                    } else {  // sharp spiky nape tufts behind the ears/jaw
+                        p.append(SIMD3(s * ear * rnd(0.90, 1.02), rnd(-0.82, -0.45), z * 0.62 - 0.55))
+                        p.append(SIMD3(s * rnd(0.58, 0.98), rnd(-1.60, -1.08), z * 0.45 - 0.95))
+                    }
+                    lock(p, rnd(0.20, 0.30), shade: rnd(0.84, 1.16), hairs: 14, taper: 0.88)
+                }
+                for i in 0..<15 {  // razor-tapered cheek sideburns framing the mask edges
+                    let j = Float(i) / 14
+                    let d = rnd(-0.05, 0.05)
+                    let tipY = rnd(-1.32, -0.70)
+                    let x: [Float] = [
+                        part * 0.5 + s * (0.12 + 0.18 * j), s * (0.78 + 0.18 * j) + d, s * (1.16 + 0.08 * j) + d,
+                        s * (1.10 + 0.02 * j) + d, s * (0.88 + 0.06 * j) + d,
+                    ]
+                    let y: [Float] = [2.04 - 0.10 * j, 1.58 - 0.10 * j, 0.68 + d, -0.18 + d, tipY]
+                    let z: [Float] = [-0.52 + 0.34 * j, -0.08 + 0.22 * j, 0.16 + 0.16 * j, 0.28 + 0.12 * j, 0.30 + rnd(-0.04, 0.06)]
+                    lock((0..<5).map { SIMD3<Float>(x[$0], y[$0], z[$0]) }, rnd(0.15, 0.24), shade: rnd(0.88, 1.18), hairs: 18, taper: 0.94)
+                }
+            }
+            // Full sculpted upper hairline underlayer so no awkward flat forehead seam ever shows
+            for i in 0..<24 {
+                let f = Float(i) / 23
+                let xEnd = -1.12 + f * 2.24
+                let sweep: Float = xEnd < 0.22 ? -0.24 : 0.26
+                let px: [Float] = [part + (xEnd - part) * 0.08, xEnd * 0.55 + part * 0.45, xEnd * 0.85 + sweep * 0.35, xEnd + sweep]
+                let py: [Float] = [2.06, 1.72, 1.24, 0.68 + rnd(-0.10, 0.12)]
+                let zF: Float = 0.42 - 0.14 * min(1, abs(xEnd) / 1.15)
+                let pz: [Float] = [-0.55, -0.05, 0.28, zF]
+                lock((0..<4).map { SIMD3<Float>(px[$0], py[$0], pz[$0]) }, 0.30, shade: 1.05, hairs: 12, taper: 0.85)
+            }
+            // Iconic asymmetrical sweeping Kaneki anime bangs: sharp V-pointed locks sweeping diagonally across the right eyepatch and framing the left kakugan
+            let bangs: [(x0: Float, x1: Float, tipY: Float, w: Float)] = [
+                (-1.02, -1.18, -0.05, 0.24), (-0.84, -1.04, 0.10, 0.26), (-0.64, -0.88, 0.04, 0.28), (-0.42, -0.72, 0.12, 0.30),
+                (-0.22, -0.54, 0.02, 0.30), (-0.06, -0.34, 0.16, 0.29), (0.08, -0.18, 0.12, 0.28), (0.20, -0.02, 0.24, 0.26),
+                (0.28, 0.14, 0.32, 0.24), (0.36, 0.46, 0.48, 0.25), (0.48, 0.72, 0.44, 0.27), (0.62, 0.92, 0.32, 0.28),
+                (0.76, 1.08, 0.14, 0.27), (0.90, 1.18, -0.04, 0.25),
+            ]
+            for (idx, b) in bangs.enumerated() {
+                for layer in 0..<2 {
+                    let j = Float(layer) * 0.04 + rnd(-0.03, 0.03)
+                    let xEnd = b.x1 + j
+                    let tipY = b.tipY + Float(layer) * 0.14 + rnd(-0.04, 0.04)
+                    let zF: Float = 0.46 - 0.14 * min(1, abs(xEnd) / 1.18) + Float(layer) * 0.04
+                    let px: [Float] = [
+                        part + (b.x0 - part) * 0.12,
+                        part + (b.x0 - part) * 0.52,
+                        (b.x0 + xEnd) * 0.50,
+                        xEnd * 0.94 + b.x0 * 0.06,
+                        xEnd,
+                    ]
+                    let py: [Float] = [2.06 + Float(layer) * 0.02, 1.80, 1.28 + rnd(-0.05, 0.05), (1.16 + tipY) * 0.52, tipY]
+                    let pz: [Float] = [-0.58, -0.10, 0.30, zF + 0.05, zF + 0.08]
+                    lock(
+                        (0..<5).map { SIMD3<Float>(px[$0], py[$0], pz[$0]) }, b.w * (layer == 0 ? 1.0 : 0.80),
+                        shade: rnd(0.92, 1.20), hairs: idx % 2 == 0 ? 22 : 18, taper: 0.94)
+                }
+            }
+            return (o, fine)
+        }
+        // Itachi Uchiha: sleek, glossy raven-black anime hair with tight sculpted crown and razor-tapered face-framing bangs
         for s in [Float(-1), 1] {
-            for i in 0..<130 {  // scalp, combed from the centre part to the sides
-                let ph = (-75 + 128 * Float(i) / 129 + rnd(-2, 2)) * Float.pi / 180
-                let k = rnd(1.06, 1.15)
+            for i in 0..<112 {  // sleek crown hugging the skull cleanly, covering the ears and swept back into Itachi's low tie
+                let ph = (-74 + 126 * Float(i) / 111 + rnd(-2, 2)) * Float.pi / 180
+                let k = rnd(1.04, 1.12)
                 var p: [SIMD3<Float>] = []
-                let wide: Float = r.x * k * 1.05 * (0.72 + 0.28 * cos(ph))
+                let wide: Float = r.x * k * 1.045 * (0.76 + 0.24 * cos(ph))
                 let tall: Float = r.y * k * cos(ph)
                 let deep: Float = r.z * k * sin(ph)
-                let part = rnd(0.0, 0.13)
-                for th in stride(from: Float(1), through: 92, by: 13) {
+                let part = rnd(0.02, 0.14)
+                for th in stride(from: Float(0), through: 90, by: 15) {
                     let a: Float = th * .pi / 180
-                    p.append(c + SIMD3<Float>(s * (wide * sin(a) - (th < 2 ? part : 0)), tall * cos(a), deep))
+                    p.append(c + SIMD3<Float>(s * (wide * sin(a) - (th < 5 ? part : 0)), tall * cos(a), deep))
                 }
-                if ph > 0.25 {
+                if ph > 0.24 {
                     let ear = abs(p.last!.x)
-                    p.append(SIMD3(s * ear * rnd(0.93, 0.99), rnd(-0.7, -0.5), p.last!.z + 0.1))
-                    p.append(SIMD3(s * rnd(1.02, 1.28), rnd(-1.75, -1.25), p.last!.z + 0.1))
+                    p.append(SIMD3(s * ear * rnd(0.88, 0.96), rnd(-0.68, -0.42), p.last!.z + 0.12))
+                    p.append(SIMD3(s * rnd(0.92, 1.14), rnd(-1.72, -1.25), p.last!.z + 0.14))
                 } else {
-                    p.append(SIMD3(s * abs(p.last!.x) * rnd(0.86, 0.94), -0.75, p.last!.z * 0.5 - 1.0))
-                    p.append(SIMD3(s * rnd(0.45, 0.8), -1.9, -1.85))
-                }  // tied back
-                lock(p, rnd(0.16, 0.27), shade: rnd(0.65, 1.05), hairs: 19)
+                    p.append(SIMD3(s * abs(p.last!.x) * rnd(0.84, 0.93), -0.75, p.last!.z * 0.5 - 1.0))
+                    p.append(SIMD3(s * rnd(0.42, 0.76), -1.88, -1.85))
+                }
+                lock(p, rnd(0.17, 0.26), shade: rnd(0.70, 1.05), hairs: 16, taper: 0.82)
             }
-            for i in 0..<30 {  // long face-framing bangs over the headband
-                let j = Float(i) / 29
-                let d = rnd(-0.05, 0.05)
+            for i in 0..<24 {  // sleek, razor-tapered face-framing bangs hugging the cheekbones and curving inward by the jaw
+                let j = Float(i) / 23
+                let d = rnd(-0.04, 0.04)
                 let x: [Float] = [
-                    -0.03, 0.46 + d, 0.95 - 0.10 * j + d, 1.20 - 0.16 * j + d, 1.25 - 0.20 * j + d, 1.12 - 0.24 * j + rnd(-0.10, 0.10),
+                    -0.02, 0.44 + d, 0.94 - 0.10 * j + d, 1.14 - 0.16 * j + d, 1.12 - 0.22 * j + d, 0.96 - 0.24 * j + rnd(-0.08, 0.08),
                 ]
-                let y: [Float] = [1.98 - 0.16 * j, 1.73 - 0.08 * j + d, 1.20 + d, 0.36, -0.62, rnd(-2.0, -1.3)]
-                let z: [Float] = [-0.95 + 0.62 * j, -0.36 + 0.24 * j, -0.10 + 0.22 * j, 0.02 + 0.20 * j, 0.10 + 0.18 * j, 0.20]
-                lock((0..<6).map { SIMD3<Float>(s * x[$0], y[$0], z[$0]) }, rnd(0.09, 0.20), shade: rnd(0.8, 1.25), hairs: 44)
+                let y: [Float] = [1.96 - 0.14 * j, 1.72 - 0.08 * j + d, 1.18 + d, 0.34, -0.68, rnd(-2.05, -1.38)]
+                let z: [Float] = [-0.90 + 0.58 * j, -0.34 + 0.24 * j, -0.06 + 0.22 * j, 0.06 + 0.20 * j, 0.14 + 0.16 * j, 0.24]
+                lock((0..<6).map { SIMD3<Float>(s * x[$0], y[$0], z[$0]) }, rnd(0.11, 0.20), shade: rnd(0.85, 1.22), hairs: 34, taper: 0.94)
             }
-            for i in 0..<9 {
-                let d = rnd(-0.06, 0.06)
-                let x = 0.72 + 0.045 * Float(i)  // loose wisps across the temples and cheeks
-                let px: [Float] = [-0.02, 0.40 + d, x - 0.06 + d, x + 0.10, x + 0.13 + d, x + rnd(-0.12, 0.06)]
-                let py: [Float] = [1.84, 1.60 + d, 1.12, 0.34, -0.45, rnd(-1.5, -0.7)]
+            for i in 0..<5 {  // sharp pointed central bangs grazing the top of the headband (classic Itachi detail)
+                let j = Float(i) / 4
+                let x0 = 0.04 + 0.14 * j
+                let px: [Float] = [0.0, x0 * 0.65, x0 * 1.15, x0 * 1.35 + rnd(-0.04, 0.04)]
+                let py: [Float] = [1.98, 1.70, 1.24, rnd(0.76, 1.02)]
+                let pz: [Float] = [-0.65, -0.18, 0.24, 0.44]
+                lock((0..<4).map { SIMD3<Float>(s * px[$0], py[$0], pz[$0]) }, 0.12, shade: 0.95, hairs: 14, taper: 0.96)
+            }
+            for i in 0..<8 {  // delicate tapered wisps across the temples and cheeks
+                let d = rnd(-0.05, 0.05)
+                let x = 0.72 + 0.04 * Float(i)
+                let px: [Float] = [-0.02, 0.40 + d, x - 0.05 + d, x + 0.08, x + 0.09 + d, x + rnd(-0.10, 0.04)]
+                let py: [Float] = [1.84, 1.60 + d, 1.12, 0.32, -0.50, rnd(-1.55, -0.80)]
                 let pz: [Float] = [-0.42, -0.10, 0.16, 0.30, 0.32, 0.28]
-                lock((0..<6).map { SIMD3<Float>(s * px[$0], py[$0], pz[$0]) }, rnd(0.04, 0.09), shade: 0, hairs: 13)
-            }
-            for _ in 0..<14 {
-                let x = rnd(0.9, 1.3)
-                let d = rnd(-0.08, 0.08)  // flyaways
-                let px: [Float] = [-0.02, 0.62 + d, x + d, x + 0.12, x - 0.05]
-                let py: [Float] = [1.98, 1.86 + d, 0.9, -0.3 + d, rnd(-1.6, -0.8)]
-                let pz: [Float] = [-0.7, -0.3, 0.08, 0.2, 0.25]
-                lock((0..<5).map { SIMD3<Float>(s * px[$0], py[$0], pz[$0]) }, 0.06, shade: 0, hairs: 5)
+                lock((0..<6).map { SIMD3<Float>(s * px[$0], py[$0], pz[$0]) }, rnd(0.05, 0.09), shade: 0, hairs: 11, taper: 0.92)
             }
         }
         return (o, fine)
+    }
+    /// Kaneki's contoured 3D leather mask + right-eye eyepatch surface, sculpted for a sharp V-tapered jawline.
+    static func ghoulMask() -> [Vtx] {
+        func pos(_ u: Float, _ v: Float) -> SIMD3<Float> {
+            let a = (u - 0.5) * 3.0
+            let y = -1.86 + v * 2.42
+            let h = (y - c.y) / r.y
+            let ell = sqrt(max(0.0, 1 - h * h))
+            let tJaw = min(1, max(0, (-y - 0.25) / 1.55))
+            // Sleek V-tapered jawline contour (slims the jaw cleanly instead of puffing out)
+            let rx = max(r.x * ell * 1.055, 1.24 * (1 - 0.50 * pow(tJaw, 1.48)))
+            let rz = max(r.z * ell * 1.055, 1.58 * (1 - 0.22 * pow(tJaw, 1.45)))
+            let nose: Float = 0.17 * exp(-pow(a / 0.20, 2)) * exp(-pow((y + 0.48) / 0.32, 2))
+            let patch: Float = 0.042 * exp(-pow((a + 0.42) / 0.28, 2)) * exp(-pow((y + 0.02) / 0.22, 2))
+            let chin: Float = 0.08 * exp(-pow(a / 0.36, 2)) * exp(-pow((y + 1.54) / 0.28, 2))
+            return SIMD3(rx * sin(a), y, c.z + (rz + nose + patch + chin) * cos(a))
+        }
+        let nu = 28
+        let nv = 20
+        return quad(
+            { i, j in
+                let u = Float(i) / Float(nu)
+                let v = Float(j) / Float(nv)
+                let p = pos(u, v)
+                let du = pos(min(1, u + 0.01), v) - pos(max(0, u - 0.01), v)
+                let dv = pos(u, min(1, v + 0.01)) - pos(u, max(0, v - 0.01))
+                let n = simd_normalize(simd_cross(du, dv))
+                return Vtx(pos: SIMD4(p, 6), nrm: SIMD4(n, 0), uv: SIMD4(u, v, 0, 0))
+            }, nu, nv)
+    }
+
+    /// Kaneki's sleek matte-black leather ghoul mask: angled low-profile eyepatch, sculpted V-jaw seams, and menacing narrow zipper grin.
+    static func maskImage() -> CGImage {
+        let w = 1024
+        let h = 768
+        let c = context(w, h)
+        var g = SplitMix(seed: 23)
+
+        // Mask silhouette: sharp sculpted lower face + low-profile angled eyepatch under the right eyebrow, leaving left kakugan wide open
+        let mask = CGMutablePath()
+        mask.move(to: CGPoint(x: 34, y: 472))
+        mask.addQuadCurve(to: CGPoint(x: 248, y: 492), control: CGPoint(x: 138, y: 486))
+        // Sleek angled eyepatch (right eye center x ~ 371, y ~ 590) with slim temple strap — leaves right eyebrow visible above!
+        mask.addLine(to: CGPoint(x: 256, y: 558))
+        mask.addQuadCurve(to: CGPoint(x: 42, y: 632), control: CGPoint(x: 150, y: 600))
+        mask.addLine(to: CGPoint(x: 46, y: 666))
+        mask.addQuadCurve(to: CGPoint(x: 274, y: 626), control: CGPoint(x: 160, y: 652))
+        // Sleek angled top edge of the eyepatch hugging just beneath the right eyebrow
+        mask.addCurve(
+            to: CGPoint(x: 472, y: 608), control1: CGPoint(x: 326, y: 672), control2: CGPoint(x: 428, y: 664))
+        // Sharp diagonal swoop over the nose bridge, curving sleekly beneath the left kakugan eye (center x = 653, y = 590)
+        mask.addCurve(
+            to: CGPoint(x: 544, y: 512), control1: CGPoint(x: 496, y: 562), control2: CGPoint(x: 514, y: 530))
+        mask.addCurve(
+            to: CGPoint(x: 758, y: 492), control1: CGPoint(x: 608, y: 470), control2: CGPoint(x: 696, y: 468))
+        mask.addQuadCurve(to: CGPoint(x: 990, y: 474), control: CGPoint(x: 875, y: 510))
+        mask.addLine(to: CGPoint(x: 984, y: 224))
+        // Sharp V-tapered jawline and chin contour
+        mask.addCurve(
+            to: CGPoint(x: 512, y: 42), control1: CGPoint(x: 865, y: 152), control2: CGPoint(x: 652, y: 48))
+        mask.addCurve(
+            to: CGPoint(x: 40, y: 224), control1: CGPoint(x: 372, y: 48), control2: CGPoint(x: 159, y: 152))
+        mask.closeSubpath()
+
+        c.saveGState()
+        c.addPath(mask)
+        c.clip()
+
+        // Rich matte-carbon black leather shading
+        let leather = CGGradient(
+            colorsSpace: rgb,
+            colors: [
+                CGColor(red: 0.022, green: 0.022, blue: 0.028, alpha: 1),
+                CGColor(red: 0.062, green: 0.062, blue: 0.072, alpha: 1),
+                CGColor(red: 0.032, green: 0.032, blue: 0.040, alpha: 1),
+            ] as CFArray,
+            locations: [0, 0.56, 1])!
+        c.drawLinearGradient(leather, start: CGPoint(x: 512, y: 38), end: CGPoint(x: 512, y: 675), options: [])
+
+        func softSpot(_ x: Double, _ y: Double, _ rx: Double, _ ry: Double, _ gray: Double, _ alpha: Double) {
+            c.saveGState()
+            c.translateBy(x: x, y: y)
+            c.scaleBy(x: rx, y: ry)
+            let gr = CGGradient(
+                colorsSpace: rgb,
+                colors: [CGColor(gray: gray, alpha: alpha), CGColor(gray: gray, alpha: 0)] as CFArray, locations: nil)!
+            c.drawRadialGradient(gr, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: 1, options: [])
+            c.restoreGState()
+        }
+        softSpot(512, 430, 62, 105, 0.24, 0.36)  // sharp nose-bridge highlight
+        softSpot(368, 582, 92, 62, 0.22, 0.32)  // eyepatch contour highlight
+        softSpot(320, 392, 110, 68, 0.15, 0.20)  // right cheekbone
+        softSpot(704, 392, 110, 68, 0.15, 0.20)  // left cheekbone
+        softSpot(512, 132, 95, 58, 0.17, 0.24)  // sharp chin ridge
+        softSpot(512, 286, 235, 62, 0.0, 0.72)  // deep shadow recess around the zipper mouth
+
+        // Fine leather grain
+        for _ in 0..<4200 {
+            let x = Double.random(in: 30...994, using: &g)
+            let y = Double.random(in: 40...672, using: &g)
+            let s = Double.random(in: 1.8...4.6, using: &g)
+            c.setFillColor(gray: Bool.random(using: &g) ? 0.19 : 0.0, alpha: .random(in: 0.03...0.09, using: &g))
+            c.fillEllipse(in: CGRect(x: x, y: y, width: s, height: s * 0.85))
+        }
+
+        // Crisp tailored panel seams & subtle dark stitching
+        func stitch(_ path: CGPath, width: Double = 2.4) {
+            c.saveGState()
+            c.addPath(path)
+            c.setStrokeColor(gray: 0.0, alpha: 0.70)
+            c.setLineWidth(width + 3)
+            c.strokePath()
+            c.addPath(path)
+            c.setStrokeColor(gray: 0.22, alpha: 0.65)
+            c.setLineWidth(width)
+            c.setLineDash(phase: 0, lengths: [8, 8])
+            c.strokePath()
+            c.restoreGState()
+        }
+        let centerSeam = CGMutablePath()
+        centerSeam.move(to: CGPoint(x: 512, y: 536))
+        centerSeam.addLine(to: CGPoint(x: 512, y: 342))
+        centerSeam.move(to: CGPoint(x: 512, y: 228))
+        centerSeam.addLine(to: CGPoint(x: 512, y: 46))
+        stitch(centerSeam, width: 2.2)
+
+        // Sleek contoured eyepatch border
+        let patchRim = CGMutablePath()
+        patchRim.addEllipse(in: CGRect(x: 266, y: 514, width: 200, height: 138))
+        c.saveGState()
+        c.addPath(patchRim)
+        c.setStrokeColor(gray: 0.008, alpha: 0.88)
+        c.setLineWidth(11)
+        c.strokePath()
+        c.restoreGState()
+        stitch(patchRim, width: 2.2)
+
+        // Sleek angled cheek panel seams tapering toward the V-chin
+        for sgn in [-1.0, 1.0] {
+            let cheek = CGMutablePath()
+            cheek.move(to: CGPoint(x: 512 + sgn * 255, y: 488))
+            cheek.addQuadCurve(to: CGPoint(x: 512 + sgn * 210, y: 108), control: CGPoint(x: 512 + sgn * 242, y: 300))
+            stitch(cheek, width: 2.1)
+        }
+
+        // Subtle brushed dark-gunmetal rivets (sleek, understated — not giant cartoon polka dots)
+        func rivet(_ x: Double, _ y: Double, _ r: Double) {
+            c.setFillColor(gray: 0.0, alpha: 0.88)
+            c.fillEllipse(in: CGRect(x: x - r * 1.2, y: y - r * 1.25, width: r * 2.4, height: r * 2.4))
+            let metal = CGGradient(
+                colorsSpace: rgb,
+                colors: [
+                    CGColor(red: 0.62, green: 0.65, blue: 0.70, alpha: 1),
+                    CGColor(red: 0.24, green: 0.26, blue: 0.30, alpha: 1),
+                ] as CFArray, locations: [0, 1])!
+            c.saveGState()
+            c.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+            c.clip()
+            c.drawRadialGradient(
+                metal, startCenter: CGPoint(x: x - r * 0.3, y: y + r * 0.35), startRadius: 0, endCenter: CGPoint(x: x, y: y),
+                endRadius: r * 1.1, options: [])
+            c.restoreGState()
+            c.setFillColor(gray: 0.95, alpha: 0.65)
+            c.fillEllipse(in: CGRect(x: x - r * 0.42, y: y + r * 0.14, width: r * 0.48, height: r * 0.36))
+        }
+        rivet(222, 608, 8.5)  // sleek temple strap stud
+        rivet(214, 212, 12.5)  // subtle right side bolt
+        rivet(810, 212, 12.5)  // subtle left side bolt
+
+        // ---- Menacing, realistically proportioned grinning teeth & fine metallic zipper (centered at x = 512, y = 286) ----
+        func smileY(_ x: Double) -> Double {
+            let dx = (x - 512.0) / 215.0
+            return 282.0 + 40.0 * dx * dx
+        }
+        func halfOpen(_ x: Double) -> Double {
+            let dx = (x - 512.0) / 172.0
+            return abs(dx) >= 1.0 ? 0.0 : 33.0 * pow(max(0.0, 1.0 - dx * dx), 0.76)
+        }
+
+        let grin = CGMutablePath()
+        for i in 0...60 {
+            let x = 340.0 + Double(i) * (344.0 / 60.0)
+            let p = CGPoint(x: x, y: smileY(x) + halfOpen(x))
+            if i == 0 { grin.move(to: p) } else { grin.addLine(to: p) }
+        }
+        for i in (0...60).reversed() {
+            let x = 340.0 + Double(i) * (344.0 / 60.0)
+            grin.addLine(to: CGPoint(x: x, y: smileY(x) - halfOpen(x)))
+        }
+        grin.closeSubpath()
+
+        c.saveGState()
+        c.addPath(grin)
+        c.clip()
+        c.setFillColor(CGColor(red: 0.02, green: 0.004, blue: 0.008, alpha: 1))
+        c.fill(CGRect(x: 332, y: 230, width: 360, height: 130))
+
+        // 12 slimmer, realistically scaled sculpted clenched teeth nestled deep in shadow
+        let toothCount = 12
+        let leftX = 346.0
+        let rightX = 678.0
+        let stepX = (rightX - leftX) / Double(toothCount)
+        for row in [1.0, -1.0] {
+            for i in 0..<toothCount {
+                let x0 = leftX + Double(i) * stepX + 1.4
+                let x1 = leftX + Double(i + 1) * stepX - 1.4
+                let xm = (x0 + x1) * 0.5
+                let wT = x1 - x0
+                let midY = smileY(xm)
+                let open = max(10.0, halfOpen(xm) + 6.0)
+                let gumY = midY + row * open
+                let biteY = midY + row * 1.4
+                let inset = wT * 0.13
+                let tooth = CGMutablePath()
+                tooth.move(to: CGPoint(x: x0 + inset * 0.4, y: gumY))
+                tooth.addLine(to: CGPoint(x: x1 - inset * 0.4, y: gumY))
+                tooth.addQuadCurve(
+                    to: CGPoint(x: x1 - inset, y: biteY), control: CGPoint(x: x1 + 0.8, y: (gumY + biteY) * 0.5))
+                tooth.addLine(to: CGPoint(x: x0 + inset, y: biteY))
+                tooth.addQuadCurve(
+                    to: CGPoint(x: x0 + inset * 0.4, y: gumY), control: CGPoint(x: x0 - 0.8, y: (gumY + biteY) * 0.5))
+                tooth.closeSubpath()
+
+                let sideShade = 1.0 - 0.34 * pow((xm - 512.0) / 172.0, 2)
+                c.saveGState()
+                c.addPath(tooth)
+                c.clip()
+                let tg = CGGradient(
+                    colorsSpace: rgb,
+                    colors: [
+                        CGColor(red: 0.34 * sideShade, green: 0.14 * sideShade, blue: 0.15 * sideShade, alpha: 1),
+                        CGColor(red: 0.82 * sideShade, green: 0.79 * sideShade, blue: 0.73 * sideShade, alpha: 1),
+                        CGColor(red: 0.90 * sideShade, green: 0.88 * sideShade, blue: 0.81 * sideShade, alpha: 1),
+                    ] as CFArray, locations: [0, 0.38, 1])!
+                c.drawLinearGradient(
+                    tg, start: CGPoint(x: xm, y: gumY), end: CGPoint(x: xm, y: biteY), options: [])
+                c.restoreGState()
+                c.addPath(tooth)
+                c.setStrokeColor(CGColor(red: 0.05, green: 0.015, blue: 0.02, alpha: 0.95))
+                c.setLineWidth(2.6)
+                c.strokePath()
+            }
+        }
+        let biteLine = CGMutablePath()
+        for i in 0...40 {
+            let x = leftX + Double(i) * (rightX - leftX) / 40.0
+            let pt = CGPoint(x: x, y: smileY(x))
+            if i == 0 { biteLine.move(to: pt) } else { biteLine.addLine(to: pt) }
+        }
+        c.addPath(biteLine)
+        c.setStrokeColor(CGColor(red: 0.02, green: 0.006, blue: 0.01, alpha: 0.94))
+        c.setLineWidth(3.6)
+        c.strokePath()
+        c.addPath(grin)
+        c.setStrokeColor(CGColor(red: 0.015, green: 0.004, blue: 0.008, alpha: 0.90))
+        c.setLineWidth(12)
+        c.strokePath()
+        c.restoreGState()
+
+        // Sleek, fine metallic silver zipper framing the grin
+        let zipTape = CGMutablePath()
+        zipTape.move(to: CGPoint(x: 286, y: smileY(286)))
+        for i in 0...50 {
+            let x = 286.0 + Double(i) * (452.0 / 50.0)
+            zipTape.addLine(to: CGPoint(x: x, y: smileY(x) + halfOpen(x)))
+        }
+        for i in (0...50).reversed() {
+            let x = 286.0 + Double(i) * (452.0 / 50.0)
+            zipTape.addLine(to: CGPoint(x: x, y: smileY(x) - halfOpen(x)))
+        }
+        zipTape.closeSubpath()
+        c.addPath(zipTape)
+        c.setStrokeColor(CGColor(red: 0.07, green: 0.07, blue: 0.09, alpha: 1))
+        c.setLineWidth(18)
+        c.strokePath()
+
+        func drawZipTooth(_ x: Double, _ y: Double, _ angle: Double, _ dir: Double) {
+            c.saveGState()
+            c.translateBy(x: x, y: y)
+            c.rotate(by: angle)
+            let rect = CGRect(x: -3.2, y: dir > 0 ? -1.0 : -8.5, width: 6.4, height: 9.5)
+            c.setFillColor(CGColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 0.95))
+            c.fill(rect.insetBy(dx: -1.1, dy: -1.1))
+            c.setFillColor(CGColor(red: 0.72, green: 0.75, blue: 0.80, alpha: 1))
+            c.fill(rect)
+            c.setFillColor(CGColor(red: 0.95, green: 0.97, blue: 1.0, alpha: 0.80))
+            c.fill(CGRect(x: rect.minX + 1.0, y: rect.maxY - 2.6, width: rect.width - 2.0, height: 2.0))
+            c.restoreGState()
+        }
+        for i in 0..<52 {
+            let x = 294.0 + Double(i) * (436.0 / 51.0)
+            let dy = (smileY(x + 2) - smileY(x - 2)) / 4.0
+            let open = halfOpen(x)
+            if open > 2.0 {
+                let dOpen = (halfOpen(x + 2) - halfOpen(x - 2)) / 4.0
+                drawZipTooth(x, smileY(x) + open + 1.5, atan2(dy + dOpen, 1), 1)
+                drawZipTooth(x, smileY(x) - open - 1.5, atan2(dy - dOpen, 1), -1)
+            } else {
+                drawZipTooth(x, smileY(x) + (i % 2 == 0 ? 2.6 : -2.6), atan2(dy, 1), i % 2 == 0 ? 1 : -1)
+            }
+        }
+        // Sleek metallic zipper slider & pull tab
+        c.saveGState()
+        c.translateBy(x: 734, y: smileY(734))
+        c.rotate(by: 0.28)
+        let slider = CGPath(roundedRect: CGRect(x: -10, y: -9, width: 20, height: 18), cornerWidth: 5, cornerHeight: 5, transform: nil)
+        c.addPath(slider)
+        c.setFillColor(CGColor(red: 0.68, green: 0.71, blue: 0.77, alpha: 1))
+        c.fillPath()
+        c.addPath(slider)
+        c.setStrokeColor(gray: 0.12, alpha: 0.9)
+        c.setLineWidth(2.0)
+        c.strokePath()
+        let pull = CGPath(roundedRect: CGRect(x: -5.5, y: -32, width: 11, height: 26), cornerWidth: 4, cornerHeight: 4, transform: nil)
+        c.addPath(pull)
+        c.setFillColor(CGColor(red: 0.74, green: 0.77, blue: 0.83, alpha: 1))
+        c.fillPath()
+        c.addPath(pull)
+        c.setStrokeColor(gray: 0.12, alpha: 0.9)
+        c.setLineWidth(1.8)
+        c.strokePath()
+        c.restoreGState()
+
+        c.restoreGState()
+        c.addPath(mask)
+        c.setStrokeColor(CGColor(red: 0.012, green: 0.012, blue: 0.018, alpha: 0.92))
+        c.setLineWidth(5)
+        c.strokePath()
+        return c.makeImage()!
     }
     struct SplitMix: RandomNumberGenerator {
         var seed: UInt64
@@ -342,8 +751,8 @@ enum HeadMesh {
         c.clip()
         let grad = CGGradient(
             colorsSpace: rgb,
-            colors: [0.50, 0.70, 0.60, 0.80].map { CGColor(red: $0 * 0.96, green: $0 * 0.98, blue: $0 * 1.03, alpha: 1) } as CFArray,
-            locations: [0, 0.4, 0.7, 1])!
+            colors: [0.36, 0.56, 0.44, 0.66].map { CGColor(red: $0 * 0.94, green: $0 * 0.97, blue: $0 * 1.04, alpha: 1) } as CFArray,
+            locations: [0, 0.38, 0.68, 1])!
         c.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 0, y: 440), options: [])
         for _ in 0..<2600 {
             c.setStrokeColor(gray: Bool.random(using: &g) ? 1 : 0, alpha: .random(in: 0.02...0.09, using: &g))
