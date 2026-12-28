@@ -85,32 +85,49 @@ let shaderSource = """
     float2 rot(float2 p,float a){ float c=cos(a),s=sin(a); return float2(c*p.x+s*p.y,-s*p.x+c*p.y); }   // into a frame turned by a
     struct PO { float4 c [[color(0)]]; float4 m [[color(1)]]; };
     float eyeShape(float2 e, float4 es){ float x=saturate(1-e.x*e.x); float hi=es.x*pow(x,.75), lo=-es.y*x; float a=.045; return smoothstep(-a,a,hi-e.y)*smoothstep(-a,a,e.y-lo)*step(abs(e.x),1.); }
-    float3 sharingan(float2 q, float spin, float glow, float3 live){ // q: iris units
-      float r=length(q); float3 c=mix(float3(.95,.05,.03),float3(.50,.0,.01),smoothstep(.15,1.,r)); c*=.86+.22*vnoise(float2(atan2(q.y,q.x)*9,r*2.));
-      c=mix(c,float3(.03,0,0),smoothstep(.80,.98,r)); c=mix(c,float3(.05,0,0),smoothstep(.045,.0,abs(r-.60))*.65); float k=1-smoothstep(.20,.26,r);
-      for(int i=0;i<3;i++){ float a=spin+i*2.0943951; float2 t=rot(q,a)-float2(.60,0); k=max(k,1-smoothstep(.125,.18,length(t)));
-        float an=atan2(rot(q,a).y,rot(q,a).x); float tl=saturate(an/.85); if(an>0&&an<.85){ float rr=.60+.17*tl; k=max(k,1-smoothstep(.10*(1-tl),.10*(1-tl)+.055,abs(r-rr))); } }
-      c=mix(c,float3(.012,0,0),k); c*=1+glow*.9; float hl=smoothstep(.62,.95,lum(live)); return c+hl*.8+.30*smoothstep(.26,.10,length(q-float2(-.34,.40))); }
+    float3 sharingan(float2 q, float spin, float glow, float3 live){ // q: iris units — photorealistic jewel-crimson Sharingan
+      float r=length(q), ang=atan2(q.y,q.x);
+      float fib=.78+.34*vnoise(float2(ang*16.,r*3.2))+.14*vnoise(float2(ang*34.,r*5.));
+      float3 c=mix(float3(1.,.09,.045),float3(.42,.005,.012),smoothstep(.18,1.,r))*fib;
+      c+=float3(1.,.24,.10)*exp(-pow((r-.30)*9.,2.))*.45;  // luminous scarlet corona around pupil
+      c=mix(c,float3(.02,0,.005),smoothstep(.76,.98,r));    // velvety dark limbal ring
+      c=mix(c,float3(.04,0,0),smoothstep(.042,.0,abs(r-.59))*.72);
+      float k=1-smoothstep(.19,.25,r);
+      for(int i=0;i<3;i++){ float a=spin+i*2.0943951; float2 t=rot(q,a)-float2(.59,0); k=max(k,1-smoothstep(.120,.172,length(t)));
+        float an=atan2(rot(q,a).y,rot(q,a).x); float tl=saturate(an/.85); if(an>0&&an<.85){ float rr=.59+.17*tl; k=max(k,1-smoothstep(.095*(1-tl),.095*(1-tl)+.050,abs(r-rr))); } }
+      c=mix(c,float3(.010,0,.004),k); c*=1+glow*.95;
+      // Dual wet corneal catchlights: crisp upper-left window glint + subtle lower-right bounce
+      float hl=smoothstep(.64,.96,lum(live));
+      float glint1=smoothstep(.24,.08,length(q-float2(-.35,.40)))*.68;
+      float glint2=smoothstep(.14,.04,length(q-float2(.30,-.28)))*.24;
+      return c+hl*.55+float3(1.,.96,.94)*glint1+float3(1.,.80,.78)*glint2; }
 
     fragment PO dressFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> live [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> cloud [[texture(2)]], texture2d<float> handT [[texture(3)]]){
       float3 L=live.sample(smp,in.uv).rgb; float raw=u.flags.z>0?mask.sample(smp,in.uv).r:0.; float m=smoothstep(.25,.72,raw); float K=u.headR.z*u.flags.y; PO o; if(K<.01){ o.c=float4(L,1); o.m=m; return o; }
       float2 p=in.uv*float2(ASPECT,1); float S=u.head.z; float2 q=rot(p-u.head.xy,u.head.w)/S; float yaw=u.headR.x; 
       float2 neck=u.head.xy+rot(float2(-sin(yaw)*.75,-2.35),-u.head.w)*S; float2 b=rot(p-neck,u.headR.w)/S; b.y-=2.35; // body frame: x=0 spine, chin about -1.9
       float3 c=L; float px=1.5/(1080*S);
-      // darken the wearer's own hair so it blends with the wig
-      float hair=m*smoothstep(.55,.8,q.y)+m*smoothstep(1.12,1.3,abs(q.x))*smoothstep(-1.6,-1.2,q.y); hair=saturate(hair)*smoothstep(-1.9,-1.5,q.y); c=mix(c,float3(.018,.017,.022)+lum(L)*float3(.16,.15,.18),hair);
-      float under=smoothstep(.30,.56,q.y)*smoothstep(.75,.60,q.y), sideS=smoothstep(.72,1.12,abs(q.x+sin(yaw)*.25))*smoothstep(-1.5,-1.0,q.y)*smoothstep(.75,.4,q.y); c*=1-float3(.36,.42,.44)*max(under*.75,sideS)*m;
-      // refine tear troughs into subtle, aristocratic anime cheek contour shadows
-      for(int s=-1;s<=1;s+=2){ float2 a=float2(.24*s+sin(yaw)*.12,-.22), e=float2(.48*s+sin(yaw)*.10,-.64), d=e-a; float h=saturate(dot(q-a,d)/dot(d,d)); float2 k=q-a-d*h; k.x-=.028*s*sin(h*3.14); float w=.010*(1-h*.75); c*=1-float3(.22,.28,.30)*smoothstep(w+.020,w*.2,length(k))*m*(1-.55*h); }
-      // Piercing anime Sharingan with crisp upper-lash framing
+      // darken the wearer's own hair so it blends seamlessly with the raven-black wig
+      float hair=m*smoothstep(.58,.84,q.y)+m*smoothstep(1.10,1.28,abs(q.x))*smoothstep(-1.6,-1.2,q.y); hair=saturate(hair)*smoothstep(-1.9,-1.5,q.y); c=mix(c,float3(.014,.014,.020)+lum(L)*float3(.14,.14,.18),hair);
+      // realistic cast shadow under the Konoha headband & along the cheekbones from Itachi's framing bangs
+      float under=smoothstep(.42,.68,q.y)*smoothstep(.88,.68,q.y), sideS=smoothstep(.70,1.08,abs(q.x+sin(yaw)*.25))*smoothstep(-1.65,-.95,q.y)*smoothstep(.82,.38,q.y);
+      c*=1-float3(.40,.45,.48)*max(under*.82,sideS*.78)*m;
+      // photorealistic aristocratic tear troughs: delicate shadow crease + faint warm bounce highlight on outer ridge
+      for(int s=-1;s<=1;s+=2){ float2 a=float2(.24*s+sin(yaw)*.12,-.22), e=float2(.48*s+sin(yaw)*.10,-.64), d=e-a; float h=saturate(dot(q-a,d)/dot(d,d)); float2 k=q-a-d*h; k.x-=.026*s*sin(h*3.14); float w=.009*(1-h*.75);
+        c*=1-float3(.20,.26,.28)*smoothstep(w+.018,w*.2,length(k))*m*(1-.55*h);
+        float2 kr=k-float2(.024*s,0); c+=float3(.05,.04,.035)*smoothstep(.022,.004,length(kr))*m*(1-.6*h); }
+      // Piercing photorealistic Sharingan with 3D upper-eyelid shadow and natural sclera corner shading
       for(int i=0;i<2;i++){ float4 E=i==0?u.eyeL:u.eyeR, Es=i==0?u.eyeLs:u.eyeRs; if(E.z<=0) continue; float2 e=rot(p-E.xy,E.w)/E.z; if(abs(e.x)>3||abs(e.y)>3) continue;
         float open_=smoothstep(.10,.25,Es.x+Es.y);
         float in_=eyeShape(e,Es)*open_; float ir=.46; float2 iq=(e-Es.zw)/ir; float r=length(iq); float g=u.env.w;
         float hiY=Es.x*pow(saturate(1-e.x*e.x),.75);
-        float lash=smoothstep(.20,.0,abs(e.y-hiY-.04))*smoothstep(1.12,.75,abs(e.x))*open_;
-        c*=1-lash*.48;
-        float3 white=c*mix(1.,.92,in_); white=mix(white,white*float3(1.02,.95,.95),in_); c=mix(c,white,in_);
-        float3 sh=sharingan(iq,u.env2.z,g,L); float lid=smoothstep(-.02,.28,hiY-e.y); sh*=.48+.52*lid; c=mix(c,sh,in_*(1-smoothstep(.93,1.05,r)));
+        float lash=smoothstep(.20,.0,abs(e.y-hiY-.035))*smoothstep(1.14,.72,abs(e.x))*open_;
+        c*=1-lash*.52;
+        float lidSh=smoothstep(-.02,.32,hiY-e.y);
+        float cornerSh=1-.22*smoothstep(.55,1.02,abs(e.x));
+        float3 white=c*mix(1.,.90,in_)*(.72+.28*lidSh)*cornerSh; c=mix(c,white,in_);
+        float3 sh=sharingan(iq,u.env2.z,g,L)*(.42+.58*lidSh);
+        c=mix(c,sh,in_*(1-smoothstep(.92,1.04,r)));
         c+=float3(1.,.05,.02)*exp(-dot(e,e)*1.75)*g*.48*open_; }
       // ---- Akatsuki cloak ----
       float x=b.x, y=b.y, ax=abs(x); float below=-y; 
@@ -138,25 +155,28 @@ let shaderSource = """
       c=mix(c,kc,col*K); if(u.power.w>0) c=mix(c,L,handT.sample(smp,in.uv).r); o.c=float4(c,1); o.m=max(m,max(ck,max(col,inside))*K); return o; }
 
     // ---------- Ken Kaneki (One-Eyed Ghoul) ----------
-    // Piercing Kakugan: crisp dark lash framing, obsidian-black glossy sclera, and luminous crimson iris.
+    // Photorealistic + anime Kakugan: wet obsidian-black sclera, luminous multi-layered crimson iris, 3D lid shadow & dual catchlights.
     float3 kakugan(float3 c, float2 e, float4 Es, float glow, float amb){
       float open_=smoothstep(.10,.25,Es.x+Es.y);
       float4 wide=float4(Es.x*1.06,Es.y*1.20,Es.z,Es.w);
       float in_=eyeShape(e,wide)*open_;
       float hiY=wide.x*pow(saturate(1-e.x*e.x),.75);
-      float lash=smoothstep(.22,.0,abs(e.y-hiY-.03))*smoothstep(1.16,.72,abs(e.x))*open_;
-      c*=1-lash*.58;
+      float lash=smoothstep(.22,.0,abs(e.y-hiY-.03))*smoothstep(1.18,.70,abs(e.x))*open_;
+      c*=1-lash*.62;
       if(in_<=.001) return c;
       float2 iq=(e-Es.zw)/.45; float r=length(iq), an=atan2(iq.y,iq.x);
-      float3 scl=float3(.012,.009,.016)+float3(.22,.010,.018)*exp(-r*1.90)*(.65+.7*glow);
-      scl+=.14*smoothstep(.52,.14,length(e-float2(-.36,.24)));
-      float fib=.74+.42*vnoise(float2(an*12.,r*2.8));
-      float3 ir=mix(float3(1.,.12,.07),float3(.46,.006,.014),smoothstep(.22,.96,r))*fib;
-      ir=mix(ir,float3(.010,.003,.007),max(smoothstep(.30,.22,r),smoothstep(.83,1.,r)));
-      ir*=.68+.48*amb+glow*.95;
-      float lid=smoothstep(-.02,.28,hiY-e.y);
-      float3 eyeCol=mix(scl,ir,1-smoothstep(.90,1.03,r))*(.50+.50*lid);
-      eyeCol+=float3(1.,.96,.95)*.62*smoothstep(.22,.08,length(iq-float2(-.34,.40)));
+      float3 scl=float3(.010,.007,.014)+float3(.26,.010,.018)*exp(-r*1.85)*(.70+.75*glow);
+      scl+=float3(.22,.24,.28)*smoothstep(.58,.14,length(e-float2(-.38,.26)))*.55;  // wet glass sky reflection on black sclera
+      float fib=.72+.36*vnoise(float2(an*16.,r*3.0))+.16*vnoise(float2(an*32.,r*5.));
+      float3 ir=mix(float3(1.,.13,.07),float3(.44,.005,.014),smoothstep(.20,.96,r))*fib;
+      ir+=float3(1.,.32,.14)*exp(-pow((r-.34)*8.,2.))*.55;  // blazing inner scarlet ring
+      ir=mix(ir,float3(.008,.002,.006),max(smoothstep(.29,.21,r),smoothstep(.82,1.,r)));
+      ir*=.70+.48*amb+glow*.95;
+      float lid=smoothstep(-.02,.32,hiY-e.y);
+      float3 eyeCol=mix(scl,ir,1-smoothstep(.89,1.03,r))*(.42+.58*lid);
+      // Dual photorealistic corneal catchlights
+      eyeCol+=float3(1.,.97,.95)*.78*smoothstep(.22,.07,length(iq-float2(-.35,.40)));
+      eyeCol+=float3(1.,.65,.62)*.28*smoothstep(.14,.04,length(iq-float2(.30,-.28)));
       return mix(c,eyeCol,in_); }
     // Fine crimson RC-cell veins radiating tightly from the outer corner of Kaneki's left eye (flares during Kakugan / Kagune).
     float ghoulVeins(float2 e){
@@ -179,9 +199,10 @@ let shaderSource = """
       // lighten the wearer's own hair so it blends cleanly into Kaneki's platinum-white hair
       float own=saturate(m*smoothstep(.70,1.02,q.y)+m*smoothstep(1.06,1.24,abs(q.x))*smoothstep(-1.4,-.95,q.y))*smoothstep(-1.6,-1.2,q.y);
       c=mix(c,(float3(.60,.63,.70)+lum(L)*float3(.26,.28,.32))*(.45+.62*amb),own);
-      // sleek anime bangs shadow over the brow & subtle cheekbone shadow
-      float bangS=smoothstep(.35,.72,q.y)*smoothstep(1.05,.65,q.y), sideS=smoothstep(.82,1.12,abs(q.x+sin(yaw)*.25))*smoothstep(-1.25,-.75,q.y)*smoothstep(.85,.35,q.y);
-      c*=1-float3(.22,.23,.26)*max(bangS*.52,sideS*.58)*m;
+      // realistic cast shadows on skin: under Kaneki's sweeping white bangs & hugging the leather mask cutout border
+      float bangS=smoothstep(.18,.58,q.y)*smoothstep(1.05,.52,q.y), sideS=smoothstep(.80,1.12,abs(q.x+sin(yaw)*.25))*smoothstep(-1.25,-.75,q.y)*smoothstep(.85,.35,q.y);
+      float cutoutRim=smoothstep(-.08,-.36,q.y)*smoothstep(-.58,-.30,q.y)*smoothstep(.12,.38,q.x)*smoothstep(1.05,.72,q.x);
+      c*=1-float3(.28,.30,.34)*max(max(bangS*.68,sideS*.62),cutoutRim*.55)*m;
       // Piercing Kakugan (left eye only, viewer's right): clean skin in idle, veins flare only when power surges
       if(u.eyeR.z>0){ float4 E=u.eyeR, Es=u.eyeRs; float2 e=rot(p-E.xy,E.w)/E.z;
         if(abs(e.x)<2.8&&abs(e.y)<2.8){
@@ -239,38 +260,39 @@ let shaderSource = """
       float amb=clamp(u.skin.z,.25,1.); float3 N=normalize(in.n); if(N.z<0) N=-N; float3 Lk=normalize(float3(-.35,.65,.7)); float3 c; float a=1;
       if(in.kind<.5) { return {float4(0),float4(0)}; }
       bool kn=u.kaneki.x>.5; float3 V0=float3(0,0,1);
-      if(in.kind>5.5){ // Kaneki's 3D black leather ghoul mask + eyepatch + silver zipper teeth
+      if(in.kind>5.5){ // Kaneki's 3D black leather ghoul mask + eyepatch + gums/teeth + metallic zipper & bolts
         float4 t=plate.sample(smp,in.uv.xy); a=t.a; if(a<.03) discard_fragment();
         float3 base=t.rgb/max(a,.001);
-        float3 Hh=normalize(Lk+V0); float ndl=saturate(dot(N,Lk)), nh=saturate(dot(N,Hh)), fr=pow(1-saturate(N.z),2.6);
-        float metal=smoothstep(.32,.56,lum(base))*smoothstep(.09,.03,abs(base.r-base.b));
-        float teeth=smoothstep(.35,.55,lum(base))*smoothstep(.02,.08,base.r-base.b);
-        float leather=1-max(metal,teeth);
-        float grain=.93+.14*hash(floor(in.uv.xy*float2(260.,200.)));
-        c=base*(.36+.78*ndl)*(.42+.74*amb)*mix(1.,grain,leather);
-        c+=float3(.20,.21,.25)*pow(nh,18.)*leather*(.35+.75*amb)+float3(.14,.15,.18)*fr*leather*(.4+.6*amb);
-        c+=float3(.92,.95,1.)*pow(nh,42.)*metal*.65+float3(.45,.48,.54)*(.5+.5*sin(N.x*6.+N.y*7.))*metal*.22*amb;
-        c+=float3(1.,.98,.94)*pow(nh,28.)*teeth*.25;
-        c+=float3(.75,.04,.06)*(u.kaneki.z+u.claw.w*.5)*fr*.65; }
-      else if(in.kind<1.5){ // hair lock: crisp anime specular band + rich depth between sculpted locks
+        float3 Hh=normalize(Lk+V0); float ndl=saturate(dot(N,Lk)), nh=saturate(dot(N,Hh)), fr=pow(1-saturate(N.z),2.4);
+        float metal=smoothstep(.30,.54,lum(base))*smoothstep(.09,.03,abs(base.r-base.b));
+        float teeth=smoothstep(.34,.54,lum(base))*smoothstep(.02,.08,base.r-base.b);
+        float gums=smoothstep(.10,.22,base.r-max(base.g,base.b));
+        float leather=saturate(1-max(metal,max(teeth,gums)));
+        float grain=.92+.16*hash(floor(in.uv.xy*float2(280.,210.)));
+        c=base*(.34+.82*ndl)*(.42+.74*amb)*mix(1.,grain,leather);
+        c+=float3(.24,.26,.31)*pow(nh,20.)*leather*(.38+.78*amb)+float3(.16,.18,.22)*fr*leather*(.45+.65*amb);
+        c+=float3(.95,.97,1.)*pow(nh,48.)*metal*.78+float3(.48,.52,.58)*(.5+.5*sin(N.x*6.+N.y*7.))*metal*.26*amb;
+        c+=float3(1.,.98,.95)*pow(nh,32.)*teeth*.38+float3(.95,.45,.48)*pow(nh,26.)*gums*.22;
+        c+=float3(.85,.04,.07)*(u.kaneki.z+u.claw.w*.5)*fr*.75; }
+      else if(in.kind<1.5){ // hair lock: crisp anisotropic sheen + deep ambient-occlusion crevices between sculpted locks
         float v=in.uv.y, x=in.uv.x; float st=vnoise(float2(v*9+in.uv.z*80,x*2.2)), st2=vnoise(float2(v*26+in.uv.z*33,x*3.)); float w=(1-pow(x,4.5))*(.95-.08*in.uv.z); float ed=w-.18*st2*smoothstep(.3,1.,x)-.05*st2; a=smoothstep(ed,ed-.20,abs(v));
-        float s=dot(N,normalize(Lk+float3(0,0,1))); float band=pow(saturate(1-abs(s-.86-.07*(st-.5))*4.2),3.); float round=sqrt(saturate(1-v*v*.78));
-        c=float3(.018,.019,.026)*(.52+1.05*st)*(.55+.55*round); c+=float3(.16,.18,.26)*band*(.35+1.15*st2)*amb*round; c+=float3(.05,.055,.08)*st*st2*amb; c*=.65+.5*amb; c*=in.uv.w;
-        if(kn){ float3 wBase=mix(float3(.32,.36,.44),float3(.76,.79,.85),smoothstep(.06,.58,x));
-          c=wBase*(.48+.54*st)*(.46+.54*round)*(.44+.56*amb)*(.68+in.uv.w*.38);
-          c+=float3(.95,.97,1.)*band*(.28+.55*st2)*amb*round*.38; } }
-      else if(in.kind>4.5){ // single hair: two highlights along the strand, light glowing through from behind
+        float s=dot(N,normalize(Lk+float3(0,0,1))); float band=pow(saturate(1-abs(s-.86-.07*(st-.5))*4.2),3.); float round=sqrt(saturate(1-v*v*.82));
+        c=float3(.015,.016,.022)*(.50+1.05*st)*(.52+.58*round); c+=float3(.20,.22,.30)*band*(.40+1.15*st2)*amb*round; c+=float3(.05,.055,.08)*st*st2*amb; c*=.65+.5*amb; c*=in.uv.w;
+        if(kn){ float3 wBase=mix(float3(.20,.24,.34),float3(.84,.87,.92),smoothstep(.04,.55,x));
+          c=wBase*(.42+.60*st)*(.40+.60*round)*(.44+.58*amb)*(.58+in.uv.w*.48);
+          c+=float3(.98,.99,1.)*band*(.35+.55*st2)*amb*round*.46; } }
+      else if(in.kind>4.5){ // single hair: Kajiya-Kay dual specular highlights + silky translucency
         float3 T=normalize(in.t), V=float3(0,0,1), H=normalize(Lk+V); float t=in.uv.x, id=in.uv.z, tone=in.uv.w; float3 T1=normalize(T+N*(.10+.16*(id-.5))), T2=normalize(T-N*(.16+.22*(id-.5)));
         float th1=dot(T1,H), th2=dot(T2,H), tl=dot(T,Lk); float s1=pow(sqrt(saturate(1-th1*th1)),150.), s2=pow(sqrt(saturate(1-th2*th2)),32.); float face=smoothstep(-.35,.55,dot(N,Lk)), dif=sqrt(saturate(1-tl*tl))*(.35+.65*face);
-        float deep=.42+.58*smoothstep(0.,.22,t); deep*=.62+.38*saturate(N.z*1.3+.1); float3 dye=mix(float3(.015,.016,.022),float3(.036,.032,.042),saturate(tone-.55));
-        if(kn){ dye=mix(float3(.48,.52,.62),float3(.90,.92,.97),saturate(tone-.48))*(.64+.40*smoothstep(0.,.38,t));
-          c=dye*(.46+.82*dif); c+=float3(1.,1.,1.)*s1*face*.42; c+=float3(.70,.75,.86)*s2*face*.26;
-          c+=dye*.18*pow(1-saturate(N.z),2.); c*=mix(.52,1.,deep)*(.42+.60*amb);
-          c+=float3(.85,.04,.06)*u.kaneki.z*pow(1-saturate(N.z),2.)*.75; }
-        else { c=dye*(.35+1.5*dif)*tone; c+=float3(.32,.35,.44)*s1*face*.68*(.35+tone*.65); c+=float3(.11,.10,.14)*s2*face*.55*tone; c+=dye*2.2*pow(1-saturate(N.z),2.); c*=deep*(.30+.95*amb);
+        float deep=.40+.60*smoothstep(0.,.24,t); deep*=.60+.40*saturate(N.z*1.3+.1); float3 dye=mix(float3(.012,.013,.019),float3(.032,.028,.038),saturate(tone-.55));
+        if(kn){ dye=mix(float3(.42,.47,.58),float3(.95,.97,1.),saturate(tone-.46))*(.60+.44*smoothstep(0.,.38,t));
+          c=dye*(.44+.86*dif); c+=float3(1.,1.,1.)*s1*face*.48; c+=float3(.72,.78,.90)*s2*face*.28;
+          c+=dye*.20*pow(1-saturate(N.z),2.); c*=mix(.48,1.,deep)*(.44+.60*amb);
+          c+=float3(.90,.04,.07)*u.kaneki.z*pow(1-saturate(N.z),2.)*.85; }
+        else { c=dye*(.32+1.55*dif)*tone; c+=float3(.38,.40,.48)*s1*face*.75*(.35+tone*.65); c+=float3(.13,.11,.15)*s2*face*.58*tone; c+=dye*2.2*pow(1-saturate(N.z),2.); c*=deep*(.30+.95*amb);
           c+=float3(.45,.04,.025)*u.env.x*pow(1-saturate(N.z),2.)*.6; } }
       else if(in.kind>3.5){ // scalp under the wig
-        if(in.uv.x<.98&&in.uv.y>-1.15) discard_fragment(); if(in.uv.x<-.45) discard_fragment(); c=(kn?float3(.44,.48,.56):float3(.016,.016,.022))*(.50+.55*amb)*(.72+.40*N.z); }
+        if(in.uv.x<.98&&in.uv.y>-1.15) discard_fragment(); if(in.uv.x<-.45) discard_fragment(); c=(kn?float3(.38,.42,.52):float3(.014,.014,.020))*(.48+.55*amb)*(.72+.40*N.z); }
       else if(in.kind<2.5){ // cloth band
         float wv=.85+.3*hash(floor(in.uv.xy*float2(260,60))); float w=.5+.5*sin(in.uv.x*34+in.uv.y*2.5)*.25; c=float3(.035,.042,.075)*wv*(.35+1.3*saturate(dot(N,Lk)))*w*2.*amb; c*=1-.5*pow(abs(in.uv.y),6.); a=smoothstep(1.,.95,abs(in.uv.y)); }
       else { float4 t=plate.sample(smp,float2(in.uv.x,in.uv.y*.5+.5)); float nh=saturate(dot(N,normalize(Lk+float3(0,0,1)))); float refl=.5+.5*sin(N.x*5.5+N.y*7+1.2); c=t.rgb*(.30+.55*saturate(dot(N,Lk))+.35*refl)*(.35+.85*amb)+float3(.9,.95,1.)*pow(nh,46.)*.38*t.r; c+=float3(.35,.03,.02)*u.env.x*pow(1-N.z,2.)*2; a=t.a; }
@@ -369,7 +391,7 @@ let shaderSource = """
     // ---------- Kaneki powers: crimson shatter, Rinkaku kagune, RC claw and "1000 minus 7" kakugan ----------
     constant int PIECES=30;
     float2 pieceAt(int i, float2 o){ float a=i*2.39996+.7*hash(float2(i,4.2)), r=1.25*pow((i+.5)/PIECES,.75); return o+float2(cos(a)*r,sin(a)*r*.8); }
-    // One Rinkaku kagune tentacle: curved glossy crimson-black body with scaly ridges and glowing RC-cell veins.
+    // One ferocious Rinkaku kagune tentacle: glossy dark-obsidian armored scales with glowing neon-crimson RC-cell fissures.
     float4 rinkaku(float2 p, float2 root, float angle, float len, float baseW, float curve, float wave, float T, float seed){
       float2 d=p-root; float2 dir=float2(cos(angle),sin(angle)), nrm=float2(-dir.y,dir.x);
       float along=dot(d,dir), across=dot(d,nrm);
@@ -378,21 +400,24 @@ let shaderSource = """
       float st=saturate(s);
       float bend=curve*st*st+wave*sin(st*4.6-T*2.7+seed)*pow(st,.85)+wave*.32*sin(st*8.5-T*4.1+seed*2.)*st;
       float off=across-bend;
-      float w=baseW*(.62+.46*sin(min(1.,st*1.8)*1.57))*pow(saturate(1-pow(st,2.4)),.65)*smoothstep(-.04,.06,s);
-      float ridge=1.+.10*sin(st*28.-T*3.2+seed*4.)*smoothstep(0.,.25,st);
+      float w=baseW*(.64+.48*sin(min(1.,st*1.8)*1.57))*pow(saturate(1-pow(st,2.2)),.62)*smoothstep(-.04,.06,s);
+      float ridge=1.+.13*sin(st*26.-T*3.2+seed*4.)*smoothstep(0.,.22,st);
       w*=ridge;
       float dist=abs(off)-w;
       float body=smoothstep(.0035,-.0035,dist)*step(0.,s)*step(s,1.);
-      float halo=exp(-max(dist,0.)*22.)*smoothstep(-.04,.08,s)*smoothstep(1.06,.88,s);
+      float halo=exp(-max(dist,0.)*19.)*smoothstep(-.04,.08,s)*smoothstep(1.06,.88,s);
       float nx=clamp(off/max(w,.001),-1.,1.), nz=sqrt(saturate(1-nx*nx));
-      float scales=.55+.45*sin(st*34.-T*2.5+abs(nx)*3.5+seed*5.);
-      float vein=exp(-pow((nx-.18*sin(st*9.-T*3.+seed))*6.5,2.))*(.45+.55*sin(st*12.-T*4.5+seed));
-      float spec=pow(saturate(nx*-.35+nz*.88),18.);
-      float3 col=mix(float3(.045,.004,.010),float3(.34,.014,.026),nz*.75+.25*scales);
-      col+=float3(1.,.08,.07)*(vein*.92+pow(1-nz,2.5)*.62+smoothstep(.75,1.,st)*.35);
-      col+=float3(1.,.58,.55)*spec*.45;
-      float3 glowCol=float3(.85,.03,.06)*halo*.48;
-      return float4(mix(glowCol,col,body),max(body,halo*.38)); }
+      // Organic glossy obsidian-crimson Rinkaku scales + sinuous pulsing arterial veins (no artificial stripes)
+      float organic=fbm(float2(st*9.-T*1.1+seed*3.,nx*2.6+st*2.),3);
+      float scales=smoothstep(.30,.78,organic);
+      float vein1=exp(-pow((nx-.26*sin(st*7.5-T*2.8+seed)-.14*(organic-.5))*6.5,2.))*(.55+.45*sin(st*10.-T*4.2+seed));
+      float vein2=exp(-pow((nx+.28*cos(st*9.2-T*3.4+seed*2.))*8.0,2.))*.65;
+      float spec=pow(saturate(nx*-.38+nz*.86),24.);
+      float3 col=mix(float3(.026,.002,.006),float3(.36,.010,.022),nz*.68+.32*scales);
+      col+=float3(1.,.07,.06)*((vein1+vein2)*1.05+pow(1-nz,2.2)*.90+smoothstep(.68,1.,st)*.55);
+      col+=float3(1.,.76,.72)*spec*.70;
+      float3 glowCol=float3(.95,.03,.06)*halo*.58;
+      return float4(mix(glowCol,col,body),max(body,halo*.42)); }
     // Swirling Tokyo Ghoul obsidian & crimson mist sky + 4 Rinkaku kagune tentacles, at half resolution for speed.
     fragment float4 ghoulSkyFS(FS in [[stage_in]], constant U& u [[buffer(0)]]){
       float2 p=in.uv*float2(ASPECT,1), face=u.headR.z>.1?u.head.xy:float2(ASPECT*.5,.6), d=p-face-float2(0,-.04); float T=u.time.y, r=length(d), a=atan2(d.y,d.x);
