@@ -22,6 +22,23 @@ Turn on your camera in Discord and arrive like Itachi: 3D crows swarm in under a
 
 A peace sign, pointing, a fist or a wave does nothing. One power plays at a time. All except the fireball are also in the menu.
 
+## Second look: Ken Kaneki
+
+![Kaneki with his Rinkaku kagune](docs/kaneki.png)
+
+Switch into **Ken Kaneki** by doing his **knuckle-crack hand gesture** (press your thumb against your bent index finger while keeping the other fingers open, or press your other hand's index knuckle), saying **"Я гуль"** / **"Токийский гуль"** / **"Канеки"** (macOS 26 or later), or picking **Become Kaneki** in the menu. An anime impact flash & crimson fracture shatters the screen, revealing Kaneki with sleek sweeping white hair, a sculpted black leather zipper mask & eyepatch, a glowing crimson Kakugan eye, and a black battle suit.
+
+Switch back to **Itachi** by holding **two fingers up together**, saying **"Итачи"** / **"Itachi"**, or picking **Return to Itachi** in the menu. Repeating a character's gesture while already in that mode plays their signature animation instead of toggling back. Every new entrance starts as Itachi.
+
+| Do this as Kaneki | What happens |
+|---|---|
+| **Knuckle-crack gesture**, or say **"1000 минус 7"** / **"Ошиете йо"** / **"Oshiete yo"** | The camera rushes into your glowing Kakugan eye in stark black-and-white noir with crimson veins |
+| Hold **three fingers up** (index, middle, ring), or say **"Кагуне"** / **"Ринкаку"** | Four animated crimson Rinkaku kagune tentacles erupt behind you for 9 seconds |
+| Hold an **open palm** still, facing the camera | A crimson Rinkaku kagune claw rises over your hand and leans with it |
+| Hold **two fingers up, together**, or say **"Итачи"** | Shatters back into Itachi |
+
+The Itachi powers are off while Kaneki is here.
+
 A macOS menu bar app. It passes your webcam through the effect and into the OBS Virtual Camera, which Discord uses as its camera. All processing is local.
 
 ## Setup (macOS 14+, Apple silicon, Xcode)
@@ -50,7 +67,7 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
 ## Design notes
 
 - `Hands.swift` turns Vision's 21 hand points into signs, which must be held and released. The same points keep your real hand in front of the wig and cloak.
-- `Voice.swift` runs English and Japanese dictation side by side, because each misses pronunciations the other catches.
+- `Voice.swift` runs English, Japanese and Russian dictation side by side, so Russian Kaneki phrases and Japanese/English anime words are caught locally.
 
 - While nobody is watching, the app sleeps until the camera driver reports that it was opened.
 - Video uses the camera's native 420v format, and App Nap is held off only while video is live. If the Mac gets hot, video drops to 15 fps.
@@ -68,4 +85,6 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
     "$B" --selftest voice    # synthetic voices through the real recogniser
     "$B" --render DIR        # preview sheets
     "$B" --powers DIR        # hand signs and powers
+    "$B" --kaneki DIR        # the second look (Ken Kaneki)
+    "$B" --selftest speed-kaneki  # frame time of the second look
     "$B" --status            # is the virtual camera installed?

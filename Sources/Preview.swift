@@ -197,6 +197,7 @@ func testHand(_ fingers: [Bool], at o: CGPoint, scale k: Double = 1.2, together:
 }
 let openHand = [true, true, true, true, true]
 let twoFingers = [false, true, true, false, false]
+let threeFingers = [false, true, true, true, false]
 
 func save(_ fx: Effect, _ i: CIImage, _ path: String) {
     try! fx.ci.writePNGRepresentation(of: i, to: URL(fileURLWithPath: path), format: .RGBA8, colorSpace: rgb)
@@ -311,4 +312,52 @@ func renderPowers(to dir: String) {
     save(fx, e[2], "\(dir)/sharingan.png")
     save(fx, e[5], "\(dir)/mangekyo.png")
     save(fx, grid([b[4], a[4], m[6], e[5]], 2), "\(dir)/powers.png")
+}
+
+/// The second look: Ken Kaneki, his crimson shatter entrance, kagune claw, Rinkaku kagune and "1000 minus 7" kakugan.
+func renderKaneki(to dir: String) {
+    let fx = Effect()
+    let room = fakeRoom()
+    let me = testPerson(bg: room)
+    let shape = testPerson(bg: nil)
+    var clock = 20.0
+    func play(_ seconds: Double, _ shots: [Double], _ frame: (Double) -> CIImage) -> [CIImage] {
+        var out: [CIImage] = []
+        for n in 0..<Int(seconds * 30) {
+            clock += 1.0 / 30
+            autoreleasepool {
+                let i = fx.render(t: 9, live: frame(Double(n) / 30), mask: shape, plate: nil, clock: clock)
+                if shots.contains(where: { abs($0 * 30 - Double(n)) < 0.5 }) { out.append(freeze(fx, i)) }
+            }
+        }
+        return out
+    }
+    for _ in 0..<12 { fx.tracker.update(me) }
+    let palm = testHand(openHand, at: CGPoint(x: 1440, y: 330), scale: 1.2, over: me)
+    _ = play(1, []) { _ in me }
+    fx.cast(.becomeKaneki)
+    let v = play(4.0, [0.06, 0.4, 0.9, 1.2, 1.5, 1.8, 2.3, 3.0, 3.8]) { _ in me }
+    save(fx, grid(v, 3), "\(dir)/kaneki-entrance.png")
+    save(fx, v[4], "\(dir)/kaneki-break.png")
+    save(fx, v[8], "\(dir)/kaneki.png")
+    saveHead(fx, v[8], "\(dir)/kaneki-head.png")
+    let w = play(3, [0.6, 1.0, 2.4]) { _ in palm }
+    save(fx, w[2], "\(dir)/kaneki-claw.png")
+    _ = play(1, []) { _ in me }
+    fx.cast(.kagune)
+    let z = play(9.2, [1.0, 3.0, 5.0]) { _ in me }
+    save(fx, z[1], "\(dir)/kaneki-kagune.png")
+    fx.cast(.kakugan)
+    let k = play(5.8, [1.0, 2.6, 4.0]) { _ in me }
+    save(fx, k[1], "\(dir)/kaneki-kakugan.png")
+    var poses: [CIImage] = []
+    for (turn, tilt) in [(-0.55, 0.0), (0.55, 0.0), (0.0, 0.25)] {
+        let l = testPerson(turn: turn, tilt: tilt, bg: room)
+        let m = testPerson(turn: turn, tilt: tilt, bg: nil)
+        fx.tracker.reset()
+        for _ in 0..<12 { fx.tracker.update(l) }
+        _ = fx.render(t: 9, live: l, mask: m, plate: nil, clock: clock + 4)  // flush pendingLive
+        poses.append(freeze(fx, fx.render(t: 9, live: l, mask: m, plate: nil, clock: clock + 5)))
+    }
+    save(fx, grid(poses, 3), "\(dir)/kaneki-poses.png")
 }

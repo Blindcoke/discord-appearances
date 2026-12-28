@@ -149,27 +149,48 @@ func selfTest(_ which: String) -> Bool {
             return Hand(j)!
         }
         let seal = hand(twoFingers, spread: 0.03)
+        let three = hand(threeFingers, spread: 0.08)
         let palm = hand(openHand, spread: 0.15)
-        check(seal.pose == .seal, "two fingers together is the crow sign")
-        check(palm.pose == .palm, "open hand is the fire sign")
+        // One-handed Kaneki finger crack: index curled, thumb pressing against bent index knuckle, middle/ring/little open
+        func crackHand(at c: SIMD2<Float> = SIMD2(0.9, 0.4)) -> Hand {
+            var h = hand([false, false, true, true, true], spread: 0.10, at: c)
+            h.joints[.thumbTip] = h.joints[.indexDIP]! + SIMD2(-0.008, 0.004)
+            return Hand(h.joints)!
+        }
+        let crack = crackHand()
+        check(seal.pose == .seal, "two fingers together is the Itachi sign")
+        check(three.pose == .kagune, "three fingers up is the kagune sign")
+        check(crack.pose == .crack, "thumb pressing bent index is the Kaneki knuckle-crack sign")
+        check(palm.pose == .palm, "open hand is the fire / claw sign")
         check(hand(twoFingers, spread: 0.45).pose == .other, "peace sign is not the crow sign")
         check(hand([false, false, false, false, false], spread: 0).pose == .other, "fist is nothing")
         check(hand([false, true, false, false, false], spread: 0).pose == .other, "pointing is nothing")
         var s = SignReader()
         var now = 0.0
-        func run(_ seconds: Double, _ h: (Double) -> [Hand]) -> Int {
-            var n = 0
+        func run(_ seconds: Double, _ h: (Double) -> [Hand]) -> [SignReader.Sign] {
+            var out: [SignReader.Sign] = []
             for f in 0..<Int(seconds * 30) {
                 now += 1.0 / 30
-                if s.read(h(Double(f) / 30), face: Face(), at: now) { n += 1 }
+                if let fired = s.read(h(Double(f) / 30), face: Face(), at: now) { out.append(fired) }
             }
-            return n
+            return out
         }
-        check(run(0.3) { _ in [seal] } == 0, "a passing pose does nothing")
+        check(run(0.3) { _ in [seal] }.isEmpty, "a passing pose does nothing")
         _ = run(1) { _ in [] }
-        check(run(5) { _ in [seal] } == 1, "held sign fires once")
+        check(run(5) { _ in [seal] } == [.seal], "held seal sign fires once")
         _ = run(1) { _ in [] }
-        check(run(1.5) { Int($0 * 30) % 4 == 0 ? [] : [seal] } == 1, "tracker dropouts are forgiven")
+        check(run(1.5) { Int($0 * 30) % 4 == 0 ? [] : [seal] } == [.seal], "tracker dropouts are forgiven")
+        _ = run(1) { _ in [] }
+        check(run(1.0) { _ in [crack] } == [.crack], "one-handed knuckle crack fires once")
+        _ = run(1) { _ in [] }
+        // Two-handed knuckle crack: second hand's thumb pressing first hand's index knuckle
+        let h1 = hand([false, true, false, false, false], spread: 0.05, at: SIMD2(0.85, 0.4))
+        var h2 = hand([false, false, false, false, false], spread: 0.05, at: SIMD2(0.95, 0.4))
+        h2.joints[.thumbTip] = h1.joints[.indexPIP]! + SIMD2(0.01, 0)
+        let h2c = Hand(h2.joints)!
+        check(run(1.0) { _ in [h1, h2c] } == [.crack], "two-handed knuckle crack fires once")
+        _ = run(1) { _ in [] }
+        check(run(1.0) { _ in [three] } == [.kagune], "three fingers fire kagune once")
         _ = run(1) { _ in [] }
         _ = run(3) { [hand(openHand, spread: 0.15, at: SIMD2(0.9 + 0.2 * Float(sin($0 * 9)), 0.4))] }
         check(s.ball == nil, "waving is not a fireball")
@@ -199,6 +220,31 @@ func selfTest(_ which: String) -> Bool {
         check(Spell.heard(english: "Now Sharingan") == [.sharingan] && Spell.heard(japanese: "写輪眼") == [.sharingan], "hears Sharingan")
         check(Spell.heard(english: "Tsukuyomi") == [.tsukuyomi] && Spell.heard(japanese: "月読") == [.tsukuyomi], "hears Tsukuyomi")
         check(Spell.heard(english: "Sharingan Tsukuyomi") == [.tsukuyomi, .sharingan], "hears two words in one breath")
+        check(Spell.heard(english: "Itachi") == [.itachi] && Spell.heard(russian: "Итачи") == [.itachi], "hears Itachi")
+        for t in ["Я гуль", "Токийский гуль", "Канеки Кен", "Канеки!"] {
+            check(Spell.heard(russian: t) == [.kaneki], "hears Russian \(t)")
+        }
+        for t in ["я гуляю в парке", "каникулы скоро", "гуляем сегодня"] {
+            check(Spell.heard(russian: t).isEmpty, "ignores Russian \(t)")
+        }
+        for t in ["Канеки", "カネキ", "金木研", "東京喰種"] {
+            check(Spell.heard(japanese: t) == [.kaneki] || Spell.heard(russian: t) == [.kaneki], "hears \(t)")
+        }
+        for t in ["Кагуне!", "Кагунэ", "Ринкаку"] { check(Spell.heard(russian: t) == [.kagune], "hears Russian \(t)") }
+        for t in ["カグネ", "赫子"] { check(Spell.heard(japanese: t) == [.kagune], "hears \(t)") }
+        for t in ["1000 минус 7", "Сколько будет тысяча минус семь", "1,000 − 7", "Ошиете йо", "Ошиете ё"] {
+            check(Spell.heard(russian: t) == [.countdown], "hears Russian \(t)")
+        }
+        for t in ["Oshiete yo", "Oshiete"] { check(Spell.heard(english: t) == [.countdown], "hears \(t)") }
+        for t in ["тысяча рублей", "семь часов вечера", "минус пять градусов"] {
+            check(Spell.heard(russian: t).isEmpty, "ignores Russian \(t)")
+        }
+        for t in ["千引く七", "1000引く7", "1000マイナス7", "1,000 − 7", "教えてよ"] {
+            check(Spell.heard(japanese: t) == [.countdown], "hears \(t)")
+        }
+        for t in ["教えてください", "千円です", "七時です"] {
+            check(Spell.heard(japanese: t).isEmpty, "ignores \(t)")
+        }
     }
 
     if which == "voice" {
@@ -213,7 +259,7 @@ func selfTest(_ which: String) -> Bool {
         }
         done.wait()
     } else if which != "logic" {
-        let testFrames = which != "speed"
+        let testFrames = !which.hasPrefix("speed")
         let testSpeed = which != "frames"
         let fx = Effect()
         let room = fakeRoom()
@@ -349,6 +395,42 @@ func selfTest(_ which: String) -> Bool {
                     check(minAlpha(play(room, 2)) == 255, "\(name): \(p) works without a face")
                     _ = play(me, seconds)
                 }
+                fx.cast(.kagune)
+                check(diff(px(play(me, 1)), calm) < 0.6 && !fx.busy, "\(name): kagune belongs to Kaneki")
+                fx.cast(.kakugan)
+                check(diff(px(play(me, 1)), calm) < 0.6 && !fx.busy, "\(name): kakugan belongs to Kaneki")
+                fx.cast(.becomeKaneki)
+                check(minAlpha(play(me, 0.9)) == 255 && !fx.kaneki, "\(name): cracks spread over the old look")
+                check(minAlpha(play(me, 0.6)) == 255 && fx.kaneki, "\(name): glass shatters into Kaneki")
+                let ghoul = px(play(me, 2.6))
+                check(diff(ghoul, calm) > 5 && !fx.busy, "\(name): Kaneki appears")
+                fx.cast(.blackFlames)
+                check(diff(px(play(me, 1)), ghoul) < 1.5 && !fx.busy, "\(name): Kaneki has no black flames")
+                let (r2, b2) = spot(px(play(palm, 2)), 1450, 860)
+                check(r2 > b2 + 40, "\(name): crimson kagune claw stands over the palm \(r2) \(b2)")
+                _ = play(me, 1.5)
+                // Repeating becomeKaneki while already Kaneki does NOT toggle back — it triggers Kakugan surge
+                fx.cast(.becomeKaneki)
+                let zoom = play(me, 2.8)
+                check(
+                    diff(px(zoom), ghoul) > 20 && minAlpha(zoom) == 255 && fx.busy && fx.kaneki,
+                    "\(name): repeat Kaneki plays kakugan, stays Kaneki")
+                check(diff(px(play(me, 3.2)), ghoul) < 1.5 && !fx.busy && fx.kaneki, "\(name): kakugan surge ends cleanly")
+                // Kagune power in Kaneki mode (also triggered by 3-finger gesture, tested in logic)
+                fx.cast(.kagune)
+                let wild = play(me, 3)
+                check(diff(px(wild), ghoul) > 25 && minAlpha(wild) == 255 && fx.busy && fx.kaneki, "\(name): kagune shows")
+                check(diff(px(play(me, 6.5)), ghoul) < 1.5 && !fx.busy, "\(name): kagune ends cleanly")
+                // Two fingers in Kaneki mode return to Itachi
+                _ = play(two, 0.7)
+                check(fx.busy, "\(name): two fingers start returning to Itachi")
+                check(minAlpha(play(room, 1.8)) == 255, "\(name): changing works without a face")
+                check(diff(px(play(me, 2.5)), calm) < 0.6 && !fx.kaneki, "\(name): Itachi returns cleanly")
+                fx.cast(.becomeKaneki)
+                _ = play(me, 2)
+                fx.reset()
+                check(!fx.kaneki && !fx.busy, "\(name): a new entrance starts without Kaneki")
+                _ = play(me, 1.5)
                 fx.handSigns = false
                 check(diff(px(play(palm, 1.5)), px(play(palm, 0.1))) < 1 && !fx.busy, "\(name): signs can be turned off")
                 fx.handSigns = true
@@ -387,7 +469,8 @@ func selfTest(_ which: String) -> Bool {
                 return p
             }
             func run(
-                _ name: String, seconds: Double, costume: Bool, plate: CIImage?, power: Effect.Power? = nil, from cams: [CVPixelBuffer],
+                _ name: String, seconds: Double, costume: Bool, plate: CIImage?, power: Effect.Power? = nil, then: Effect.Power? = nil,
+                from cams: [CVPixelBuffer],
                 t: @escaping (Double) -> Double
             ) {
                 fx.reset()
@@ -408,6 +491,7 @@ func selfTest(_ which: String) -> Bool {
                     autoreleasepool {
                         let s = DispatchTime.now().uptimeNanoseconds
                         if n == 8, let power { fx.cast(power) }
+                        if n == 105, let then { fx.cast(then) }
                         fx.ci.render(
                             fx.render(
                                 t: t(Double(s - begin) / 1e9), live: fitFill(CIImage(cvPixelBuffer: cams[(n / 3) % 6])), plate: plate),
@@ -445,6 +529,19 @@ func selfTest(_ which: String) -> Bool {
                 check(active == 0 || active * 2 > total, "\(name): power really runs")
                 check(fps > 29, "\(name): holds 30 fps")
                 check(Double(late) <= Double(ms.count) * 0.03, "\(name): late frames")
+            }
+            if which == "speed-kaneki" {
+                let palms = cams.map { c -> CVPixelBuffer in
+                    let p = buffer(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+                    let hand = testHand(openHand, at: CGPoint(x: 1440, y: 330), scale: 1.2, over: CIImage(cvPixelBuffer: c))
+                    fx.ci.render(hand, to: p, bounds: full, colorSpace: rgb)
+                    return p
+                }
+                run("shatter + kagune", seconds: 11, costume: true, plate: nil, power: .becomeKaneki, then: .kagune, from: cams) { _ in 9 }
+                run("claw + kagune", seconds: 11, costume: true, plate: nil, power: .becomeKaneki, then: .kagune, from: palms) { _ in 9 }
+                run("shatter + kakugan", seconds: 9, costume: true, plate: nil, power: .becomeKaneki, then: .kakugan, from: cams) { _ in 9 }
+                print("\(which): \(passed) passed, \(failed) failed")
+                return failed == 0
             }
             run("entrance, moon", seconds: 5, costume: true, plate: nil, from: cams) { $0 }
             let base = footprintMB()
@@ -486,13 +583,29 @@ func voiceTest(_ check: (Bool, String) -> Void) async {
     let ja = ["Kyoko", "Eddy (Japanese (Japan))", "Reed (Japanese (Japan))"]
     var yes: [(String, String, Spell)] = []
     for (word, latin, kana, ukrainian, russian) in [
-        (Spell.amaterasu, "Amaterasu!", "アマテラス！", "Аматерасу!", "Аматерасу!"), (.tsukuyomi, "Tsukuyomi!", "ツクヨミ！", "Цукуйомі!", "Цукуёми!"),
+        (Spell.amaterasu, "Amaterasu!", "アマテラス！", "Аматерасу!", "Аматерасу!"),
+        (.tsukuyomi, "Tsukuyomi!", "ツクヨミ！", "Цукуйомі!", "Цукуёми!"),
         (.sharingan, "Sharingan!", "シャリンガン！", "Шарінган!", "Шаринган!"),
+        (.itachi, "Itachi!", "イタチ！", "Ітачі!", "Итачи!"),
     ] {
         yes += en.map { ($0, latin, word) } + ja.map { ($0, kana, word) } + [("Lesya", ukrainian, word), ("Milena", russian, word)]
         yes.append(("Karen", "Okay guys, watch this. " + latin, word))
     }
+    // Kaneki phrases: Russian + iconic Japanese ("oshiete yo", "kaneki", "kagune")
+    yes += [
+        ("Milena", "Я гуль!", .kaneki), ("Milena", "Токийский гуль!", .kaneki), ("Milena", "Канеки Кен!", .kaneki),
+        ("Lesya", "Канекі!", .kaneki), ("Kyoko", "カネキ！", .kaneki), ("Eddy (Japanese (Japan))", "カネキ！", .kaneki),
+        ("Milena", "Кагуне!", .kagune), ("Milena", "Выпусти кагуне!", .kagune), ("Milena", "Ринкаку!", .kagune),
+        ("Kyoko", "カグネ！", .kagune), ("Samantha", "Kagune!", .kagune), ("Daniel", "Kagune!", .kagune),
+        ("Milena", "Тысяча минус семь!", .countdown), ("Milena", "Сколько будет тысяча минус семь?", .countdown),
+        ("Milena", "Ошиете йо!", .countdown), ("Lesya", "Ошіете йо!", .countdown),
+        ("Samantha", "Oshiete yo!", .countdown), ("Kyoko", "千引く七！", .countdown),
+    ]
     let no = [
+        ("Milena", "Я гуляю в парке с друзьями."), ("Milena", "Скоро летние каникулы и тысяча рублей."),
+        ("Milena", "Сегодня минус пять градусов, встретимся в семь."),
+        ("Daniel", "Can you keep the candy in the kitchen?"), ("Karen", "I am a fool, Tokyo is really cool in spring."),
+        ("Samantha", "A thousand dollars minus five is still a lot."), ("Daniel", "Please tell me what time seven o'clock is."),
         ("Samantha", "I must tell her a story about the material we used, it matters."),
         ("Daniel", "I'm at a restaurant with a mattress, so what?"), ("Karen", "The meters are a mess, I am at her resort so come over."),
         ("Moira", "What is the matter, Sue? I'm a terrible singer."), ("Rishi", "A master, a monster and a terrace. Amateurs, sure."),
@@ -504,6 +617,7 @@ func voiceTest(_ check: (Bool, String) -> Void) async {
         ("Samantha", "She was sharing an apartment, and sharing a gun is illegal."),
         ("Moira", "Sugar for you and me, the scooter is yummy."),
         ("Kyoko", "次の駅で車輪が外れました。"), ("Kyoko", "月曜日に本を読みます。続きを読みたい。"),
+        ("Kyoko", "教えてください。千円払いました。"),
     ]
     var heard: [Spell: Int] = [:]
     let all = yes.map { ($0.0, $0.1, Optional($0.2)) } + no.map { ($0.0, $0.1, nil) }
