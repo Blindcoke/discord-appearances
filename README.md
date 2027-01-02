@@ -47,7 +47,7 @@ The Itachi powers are off while Kaneki is here.
 
 ![Chud](docs/chud.png)
 
-**Cry**: put a fist on each eye, both at once, and rub like a crying baby. You can also say **"Nothing ever happens"** or **"Billions must die"** (macOS 26 or later; in Russian, **"Ничего никогда не происходит"** or **"Миллиарды должны умереть"**), or pick **Become Chud** in the menu. The picture is scribbled over, and you come back as a pen drawing that turns, blinks and talks with you, crying. Your body and hands become a live sketch of what is really there.
+**Cry**: put a fist on each eye, both at once, and rub like a crying baby. You can also say **"Nothing ever happens"** or **"Billions must die"** (macOS 26 or later; in Russian, **"Ничего никогда не происходит"** or **"Миллиарды должны умереть"**), or pick **Become Chud** in the menu. The picture is scribbled over, and you come back as a pen drawing that turns and talks with you, crying. His black-dot eyes open, blink and look around with yours. Your body and hands become a live sketch of what is really there.
 
 | Do this as Chud | What happens |
 |---|---|

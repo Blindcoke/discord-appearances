@@ -33,7 +33,8 @@ func fakePerson(_ body: CGColor, _ head: CGColor, bg: CIImage?) -> CIImage {
 
 /// A shaded, drawn face good enough for Apple's face tracker. turn: -1...1, blink: 0...1, talk: 0...1
 func testPerson(
-    turn: Double = 0, tilt: Double = 0, dx: Double = 0, blink: Double = 0, talk: Double = 0, size: Double = 1, bg: CIImage?
+    turn: Double = 0, tilt: Double = 0, dx: Double = 0, blink: Double = 0, talk: Double = 0, size: Double = 1,
+    bg: CIImage?
 ) -> CIImage {
     let c = CGContext(
         data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: rgb,
@@ -423,7 +424,7 @@ func renderChud(to dir: String) {
     save(fx, b[4], "\(dir)/chud-billions.png")
     var poses: [CIImage] = []
     for (turn, tilt, blink, talk, size) in [
-        (-0.6, 0.0, 0.0, 0.0, 1.0), (0.6, 0, 0, 0, 1), (0, 0.25, 0, 0.5, 1), (0, 0, 0.95, 0, 1), (0, 0, 0, 1, 1), (0.2, -0.1, 0, 0, 1.3),
+        (-0.6, 0.0, 0.0, 0.0, 1.0), (0.6, 0, 0, 0, 1), (0, 0.25, 0, 0.5, 1), (0, 0, 0.95, 0, 1), (0, 0, 0.4, 1, 1), (0.2, -0.1, 0, 0, 1.3),
     ] {
         let l = testPerson(turn: turn, tilt: tilt, blink: blink, talk: talk, size: size, bg: room)
         let k = testPerson(turn: turn, tilt: tilt, blink: blink, size: size, bg: nil)
