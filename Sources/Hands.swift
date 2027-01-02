@@ -91,6 +91,7 @@ struct SignReader {
     private var last: Double?, palmFor = 0.0, palmGone = 0.0
     private var held: [Sign: Double] = [:], armed: [Sign: Bool] = [.seal: true, .crack: true, .kagune: true]
     private var lastPalm: SIMD2<Float>?
+    private var lastFace: (face: Face, at: Double)?  // hands can hide the face from the tracker
 
     /// Returns which held gesture just fired (if any): two fingers (Itachi), knuckle crack (Kaneki), or three fingers (Kagune).
     mutating func read(_ hands: [Hand], face: Face, at now: Double) -> Sign? {
@@ -100,6 +101,15 @@ struct SignReader {
             guard face.confidence > 0.3, let tip = h.joints[.indexTip] ?? h.joints[.middleTip] else { return true }
             let d = (tip - face.centre) / face.scale
             return abs(d.x) < 4.5 && d.y > -5.5 && d.y < 3.5
+        }
+        if face.confidence > 0.3 { lastFace = (face, now) }
+        /// Hands resting on the face (crying, rubbing, leaning) touch each other by accident, so they never count as a crack.
+        func onFace(_ h: Hand) -> Bool {
+            guard let (f, seen) = lastFace, now - seen < 10 else { return false }
+            return [h.palm, h.joints[.indexTip], h.joints[.indexPIP], h.joints[.thumbTip]].compactMap { $0 }.contains {
+                let d = ($0 - f.centre) / f.scale
+                return simd_length(SIMD2(d.x / 1.3, (d.y + 0.5) / 2.1)) < 1  // the face itself, down to just under the chin
+            }
         }
         // Two-handed Kaneki finger crack: one hand's thumb/index pressing the other hand's index knuckle/tip
         var twoHandCrack = false
@@ -112,10 +122,10 @@ struct SignReader {
                 let tPts = [target.joints[.indexPIP], target.joints[.indexDIP], target.joints[.indexTip]].compactMap { $0 }
                 return pPts.contains { p in tPts.contains { simd_distance(p, $0) < reach } }
             }
-            twoHandCrack = (nearFace(a) || nearFace(b)) && (presses(a, b) || presses(b, a))
+            twoHandCrack = !onFace(a) && !onFace(b) && (nearFace(a) || nearFace(b)) && (presses(a, b) || presses(b, a))
         }
         let active: [(Sign, Bool)] = [
-            (.crack, twoHandCrack || hands.contains { $0.pose == .crack && nearFace($0) }),
+            (.crack, twoHandCrack || hands.contains { $0.pose == .crack && nearFace($0) && !onFace($0) }),
             (.kagune, !twoHandCrack && hands.contains { $0.pose == .kagune }),
             (.seal, !twoHandCrack && hands.contains { $0.pose == .seal && nearFace($0) }),
         ]
