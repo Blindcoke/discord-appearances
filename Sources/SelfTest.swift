@@ -203,6 +203,75 @@ func selfTest(_ which: String) -> Bool {
         check(s.ball != nil, "short dropout keeps the fireball")
         _ = run(0.5) { _ in [] }
         check(s.ball == nil, "fireball goes out when the hand is gone")
+        // Crying: a fist on each eye of a face that is being tracked
+        var facing = Face()
+        facing.confidence = 1
+        let closed = [false, false, false, false, false]
+        /// Where each hand's knuckles are, in eye distances from between the eyes.
+        func cries(_ seconds: Double, _ shape: [Bool] = closed, hidden: Bool = false, _ at: (Float) -> [SIMD2<Float>]) -> Int {
+            var n = 0
+            _ = s.read([], face: facing, at: now)
+            var f = facing
+            if hidden { f.confidence = 0 }
+            for k in 0..<Int(seconds * 30) {
+                now += 1.0 / 30
+                let hands = at(Float(k) / 30).map { hand(shape, spread: 0.05, at: f.centre + $0 * f.scale - SIMD2(0, 0.06)) }
+                if s.read(hands, face: f, at: now) == .cry { n += 1 }
+            }
+            for _ in 0..<60 {
+                now += 1.0 / 30
+                _ = s.read([], face: facing, at: now)
+            }
+            return n
+        }
+        let eyes = [SIMD2<Float>(-0.6, -0.1), SIMD2(0.6, -0.1)]
+        check(cries(2) { _ in eyes } == 1, "two fists on the eyes fire once")
+        check(cries(2) { t in eyes.map { $0 + SIMD2(0.25 * sin(t * 14), 0.1 * cos(t * 14)) } } == 1, "rubbing both eyes fires once")
+        check(cries(2, hidden: true) { _ in eyes } == 1, "fists that hide the face still count")
+        check(cries(2) { Int($0 * 30) % 3 == 0 ? [eyes[0]] : eyes } == 1, "losing one fist for a moment is forgiven")
+        check(cries(0.2) { _ in eyes } == 0, "fists passing the eyes do nothing")
+        check(cries(2) { _ in [eyes[1]] } == 0, "one fist is not crying")
+        check(cries(2) { _ in eyes.map { $0 - SIMD2(0, 1.9) } } == 0, "leaning your chin on your fists is not crying")
+        check(cries(2) { _ in eyes.map { $0 * SIMD2(5, 1) } } == 0, "fists beside the head are not crying")
+        check(cries(2, openHand) { _ in eyes } == 0, "covering your face with open hands is not crying")
+        // Hands on the face touch each other by accident; the same touch in front of the chest is a real knuckle crack
+        func cracks(at y: Float, x: Float = 0, hidden: Bool = false) -> Int {
+            let move = facing.centre + SIMD2(x, y) * facing.scale - SIMD2(0.9, 0.4)
+            func moved(_ h: Hand) -> Hand { Hand(h.joints.mapValues { $0 + move })! }
+            var n = 0
+            for pair in [[moved(h1), moved(h2c)], [moved(crack)]] {
+                var f = facing
+                _ = s.read([], face: f, at: now)
+                if hidden { f.confidence = 0 }
+                for _ in 0..<60 {
+                    now += 1.0 / 30
+                    if s.read(pair, face: f, at: now) == .crack { n += 1 }
+                }
+                for _ in 0..<90 {
+                    now += 1.0 / 30
+                    _ = s.read([], face: facing, at: now)
+                }
+            }
+            return n
+        }
+        check(cracks(at: -0.8) == 0, "hands on the face are not a knuckle crack")
+        check(cracks(at: -0.8, hidden: true) == 0, "hands hiding the face are not a knuckle crack")
+        check(cracks(at: -2) == 0, "hands under the chin are not a knuckle crack")
+        check(cracks(at: -1, x: 2.4) == 2 && cracks(at: -1, x: -2.4) == 2, "knuckle cracks beside the face still work")
+        check(cracks(at: -4.6) == 2, "knuckle cracks in front of the chest still work")
+        facing.confidence = 0
+        now += 11  // long enough to forget where the face was
+        check(cries(2) { _ in eyes } == 0, "no face, no crying")
+        for t in ["Nothing ever happens.", "bro, nothing ever happens"] { check(Spell.heard(english: t) == [.nothing], "hears \(t)") }
+        for t in ["Billions must die!", "the west has fallen, billions must die"] {
+            check(Spell.heard(english: t) == [.billions], "hears \(t)")
+        }
+        for t in ["Nothing happened", "nothing ever works", "billions of dollars", "he must die in the game", "it happens"] {
+            check(Spell.heard(english: t).isEmpty, "ignores \(t)")
+        }
+        check(Spell.heard(russian: "Ничего никогда не происходит") == [.nothing], "hears nothing ever happens in Russian")
+        check(Spell.heard(russian: "Миллиарды должны умереть!") == [.billions], "hears billions must die in Russian")
+        check(Spell.heard(russian: "ничего не происходит").isEmpty, "ignores ordinary Russian")
         for t in ["Amaterasu", "OK guys watch this I'm a terrasu.", "Emmaaterasu"] {
             check(Spell.heard(english: t) == [.amaterasu], "hears \(t)")
         }
@@ -434,6 +503,40 @@ func selfTest(_ which: String) -> Bool {
                 fx.handSigns = false
                 check(diff(px(play(palm, 1.5)), px(play(palm, 0.1))) < 1 && !fx.busy, "\(name): signs can be turned off")
                 fx.handSigns = true
+                // Chud
+                fx.reset()
+                _ = play(me, 1)
+                fx.cast(.nothing)
+                check(minAlpha(play(me, 0.9)) == 255 && !fx.chud && fx.busy, "\(name): a phrase scribbles over the old look")
+                _ = play(me, 1.7)
+                check(fx.chud && !fx.busy, "\(name): Chud appears")
+                let drawn = px(play(me, 10))  // tears dried, handwriting gone
+                print("\(name): Chud differs from before by", diff(drawn, calm))
+                check(diff(drawn, calm) > 8, "\(name): Chud is a drawing \(diff(drawn, calm))")
+                check(diff(px(play(palm, 2)), drawn) < 12 && fx.ballLevel == 0, "\(name): Chud has no fireball")
+                _ = play(me, 1)
+                for p in [Effect.Power.blackFlames, .kagune, .crows] {
+                    fx.cast(p)
+                    _ = play(me, 0.1)
+                    check(!fx.busy && fx.chud, "\(name): Chud has no \(p)")
+                }
+                for (p, seconds) in [(Effect.Power.nothing, 9.0), (.billions, 6.0), (.becomeChud, 9.0)] {
+                    fx.cast(p)
+                    let mid = play(me, 2.2)
+                    check(diff(px(mid), drawn) > 20 && minAlpha(mid) == 255 && fx.busy && fx.chud, "\(name): \(p) plays as Chud")
+                    check(diff(px(play(me, seconds - 2)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): \(p) ends cleanly")
+                }
+                check(minAlpha(play(room, 1)) == 255, "\(name): Chud works without a face")
+                _ = play(me, 1)
+                fx.cast(.becomeKaneki)
+                _ = play(me, 4)
+                check(fx.kaneki && !fx.busy, "\(name): Chud can become Kaneki")
+                fx.cast(.becomeChud)
+                _ = play(me, 3)
+                check(fx.chud && !fx.busy, "\(name): Kaneki can become Chud")
+                _ = play(two, 0.7)
+                check(fx.busy, "\(name): two fingers summon the crows over Chud")
+                check(diff(px(play(me, 5.8)), calm) < 0.6 && fx.look == .itachi && !fx.busy, "\(name): Chud returns to Itachi")
             }
             do {  // the camera's native 420v format must look the same as RGB
                 var p: CVPixelBuffer?
@@ -530,6 +633,13 @@ func selfTest(_ which: String) -> Bool {
                 check(fps > 29, "\(name): holds 30 fps")
                 check(Double(late) <= Double(ms.count) * 0.03, "\(name): late frames")
             }
+            if which == "speed-chud" {
+                run("scribble + nothing", seconds: 11, costume: true, plate: nil, power: .becomeChud, then: .nothing, from: cams) { _ in 9 }
+                run("scribble + billions", seconds: 9, costume: true, plate: nil, power: .becomeChud, then: .billions, from: cams) { _ in 9
+                }
+                print("\(which): \(passed) passed, \(failed) failed")
+                return failed == 0
+            }
             if which == "speed-kaneki" {
                 let palms = cams.map { c -> CVPixelBuffer in
                     let p = buffer(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
@@ -600,8 +710,11 @@ func voiceTest(_ check: (Bool, String) -> Void) async {
         ("Milena", "Тысяча минус семь!", .countdown), ("Milena", "Сколько будет тысяча минус семь?", .countdown),
         ("Milena", "Ошиете йо!", .countdown), ("Lesya", "Ошіете йо!", .countdown),
         ("Samantha", "Oshiete yo!", .countdown), ("Kyoko", "千引く七！", .countdown),
+        ("Milena", "Ничего никогда не происходит!", .nothing), ("Milena", "Миллиарды должны умереть!", .billions),
     ]
+    yes += en.flatMap { [($0, "Nothing ever happens.", .nothing), ($0, "Billions must die!", .billions)] }
     let no = [
+        ("Daniel", "Nothing happened yesterday, it never works."), ("Samantha", "They spent billions, so it must be good."),
         ("Milena", "Я гуляю в парке с друзьями."), ("Milena", "Скоро летние каникулы и тысяча рублей."),
         ("Milena", "Сегодня минус пять градусов, встретимся в семь."),
         ("Daniel", "Can you keep the candy in the kitchen?"), ("Karen", "I am a fool, Tokyo is really cool in spring."),
