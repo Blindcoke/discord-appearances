@@ -22,11 +22,15 @@ Turn on your camera in Discord and arrive like Itachi: 3D crows swarm in under a
 
 A peace sign, pointing, a fist or a wave does nothing. One power plays at a time. All except the fireball are also in the menu.
 
+## All gestures in one picture
+
+![Gestures](docs/gestures.png)
+
 ## Second look: Ken Kaneki
 
 ![Kaneki with his Rinkaku kagune](docs/kaneki.png)
 
-Switch into **Ken Kaneki** by doing his **knuckle-crack hand gesture** (press your thumb against your bent index finger while keeping the other fingers open, or press your other hand's index knuckle), saying **"Я гуль"** / **"Токийский гуль"** / **"Канеки"** (macOS 26 or later), or picking **Become Kaneki** in the menu. An anime impact flash & crimson fracture shatters the screen, revealing Kaneki with sleek sweeping white hair, a sculpted black leather zipper mask & eyepatch, a glowing crimson Kakugan eye, and a black battle suit.
+Switch into **Ken Kaneki** by doing his **knuckle-crack hand gesture** (press your thumb against your bent index finger while keeping the other fingers open, or press your other hand's index knuckle), in front of your chest or beside your face, not on it, saying **"Я гуль"** / **"Токийский гуль"** / **"Канеки"** (macOS 26 or later), or picking **Become Kaneki** in the menu. An anime impact flash & crimson fracture shatters the screen, revealing Kaneki with sleek sweeping white hair, a sculpted black leather zipper mask & eyepatch, a glowing crimson Kakugan eye, and a black battle suit.
 
 Switch back to **Itachi** by holding **two fingers up together**, saying **"Итачи"** / **"Itachi"**, or picking **Return to Itachi** in the menu. Repeating a character's gesture while already in that mode plays their signature animation instead of toggling back. Every new entrance starts as Itachi.
 
@@ -38,6 +42,35 @@ Switch back to **Itachi** by holding **two fingers up together**, saying **"Ит
 | Hold **two fingers up, together**, or say **"Итачи"** | 3D crows swarm in and burst apart to return you to Itachi |
 
 The Itachi powers are off while Kaneki is here.
+
+## Third look: Chud
+
+![Chud](docs/chud.png)
+
+**Cry**: put a fist on each eye, both at once, and rub like a crying baby. You can also say **"Nothing ever happens"** or **"Billions must die"** (macOS 26 or later), or pick **Become Chud** in the menu. The picture is scribbled over, and you come back as a pen drawing that turns and talks with you, crying. His black-dot eyes open, blink and look around with yours. Your body and hands become a live sketch of what is really there.
+
+| Do this as Chud | What happens |
+|---|---|
+| Say **"Nothing ever happens"**, or **cry** again | Your room becomes a notebook page with a perfectly flat chart for 9 seconds |
+| Say **"Billions must die"** | A big red button pops up and waits 20 seconds for you to **press it with your hand**. Then: red alert, a falling bomb, and... nothing ever happens |
+| Hold **two fingers up, together**, or say **"Itachi"** | Crows return you to Itachi |
+| **Knuckle-crack gesture**, or say **"Канеки"** | You become Kaneki |
+
+The other looks' powers, and the fireball, are off while Chud is here.
+
+## Fourth look: the teacher
+
+![The teacher](docs/teacher.png)
+
+Say **"Hypergamy"** (macOS 26 or later), or pick **Explain Hypergamy** in the menu. You become a small Chud standing at a whiteboard, with the hypergamy chart on it. Your room is not shown. His face copies yours, and he leans when you move.
+
+| Do this as the teacher | What happens |
+|---|---|
+| **Move a hand**, either one, anywhere in the picture | You hold the stick. It moves with your hand like a cursor on a trackpad, and stays where you leave it. It never moves by itself |
+| Say **"Nothing ever happens"** | The board says so too |
+| Say **"Hypergamy"** again | The chart comes back |
+| **Cry** (two fists on your eyes), or say **"Billions must die"** | You become Chud |
+| **Two fingers up, together**, or the **knuckle crack** | You become Itachi or Kaneki |
 
 A macOS menu bar app. It passes your webcam through the effect and into the OBS Virtual Camera, which Discord uses as its camera. All processing is local.
 
@@ -67,6 +100,7 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
 ## Design notes
 
 - `Hands.swift` turns Vision's 21 hand points into signs, which must be held and released. The same points keep your real hand in front of the wig and cloak.
+- `Chud.swift` holds the third look: ink layers at different depths, traced by hand as strokes, and the shaders that draw them.
 - `Voice.swift` runs English, Japanese and Russian dictation side by side, so Russian Kaneki phrases and Japanese/English anime words are caught locally.
 
 - While nobody is watching, the app sleeps until the camera driver reports that it was opened.
@@ -87,4 +121,8 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
     "$B" --powers DIR        # hand signs and powers
     "$B" --kaneki DIR        # the second look (Ken Kaneki)
     "$B" --selftest speed-kaneki  # frame time of the second look
+    "$B" --chud DIR          # the third look (Chud)
+    "$B" --teacher DIR       # the fourth look (the teacher)
+    "$B" --gestures FILE.png # the gesture guide; fails if a drawn gesture is not recognised
+    "$B" --selftest speed-chud    # frame time of the third look
     "$B" --status            # is the virtual camera installed?

@@ -18,6 +18,15 @@ if let i = args.firstIndex(of: "--kaneki"), i + 1 < args.count {
     renderKaneki(to: args[i + 1])
     exit(0)
 }
+if let i = args.firstIndex(of: "--chud"), i + 1 < args.count {
+    renderChud(to: args[i + 1])
+    exit(0)
+}
+if let i = args.firstIndex(of: "--teacher"), i + 1 < args.count {
+    renderTeacher(to: args[i + 1])
+    exit(0)
+}
+if let i = args.firstIndex(of: "--gestures"), i + 1 < args.count { exit(renderGestures(to: args[i + 1]) ? 0 : 1) }
 if let i = args.firstIndex(of: "--selftest") { exit(selfTest(i + 1 < args.count ? args[i + 1] : "all") ? 0 : 1) }
 if args.contains("--status") {
     if let d = obsDevice() {
@@ -335,7 +344,7 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
     func watchHands(_ on: Bool) { queue.async { self.fx.handSigns = on } }
     func cast(_ p: Effect.Power) { queue.async { self.fx.cast(p) } }
-    var isKaneki: Bool { queue.sync { fx.kaneki } }
+    var current: Effect.Look { queue.sync { fx.look } }
     func wear(_ on: Bool) { queue.async { self.fx.costume = on } }
     func switchCamera() {
         queue.async {
@@ -387,16 +396,32 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.representedObject = obj
         }
         add("Replay Entrance", #selector(replay))
-        if engine.isKaneki {
+        switch engine.current {
+        case .kaneki:
             add("Unleash Kagune", #selector(kagune))
             add("1000 Minus 7", #selector(kakugan))
+            add("Become Chud", #selector(becomeChud))
             add("Return to Itachi", #selector(becomeItachi))
-        } else {
+        case .chud:
+            add("Nothing Ever Happens", #selector(nothing))
+            add("Billions Must Die", #selector(billions))
+            add("Explain Hypergamy", #selector(hypergamy))
+            add("Become Kaneki", #selector(becomeKaneki))
+            add("Return to Itachi", #selector(becomeItachi))
+        case .teacher:
+            add("Explain Hypergamy", #selector(hypergamy))
+            add("Nothing Ever Happens", #selector(nothing))
+            add("Become Chud", #selector(becomeChud))
+            add("Become Kaneki", #selector(becomeKaneki))
+            add("Return to Itachi", #selector(becomeItachi))
+        case .itachi:
             add("Scatter into Crows", #selector(crows))
             add("Amaterasu", #selector(flames))
             add("Tsukuyomi", #selector(redMoon))
             add("Sharingan", #selector(eyes))
             add("Become Kaneki", #selector(becomeKaneki))
+            add("Become Chud", #selector(becomeChud))
+            add("Explain Hypergamy", #selector(hypergamy))
         }
         m.addItem(.separator())
         add("Hand Signs", #selector(toggleSigns), on: signs)
@@ -423,6 +448,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func kagune() { engine.cast(.kagune) }
     @objc func kakugan() { engine.cast(.kakugan) }
     @objc func becomeKaneki() { engine.cast(.becomeKaneki) }
+    @objc func becomeChud() { engine.cast(.becomeChud) }
+    @objc func nothing() { engine.cast(.nothing) }
+    @objc func hypergamy() { engine.cast(.hypergamy) }
+    @objc func billions() { engine.cast(.billions) }
     @objc func becomeItachi() { engine.cast(.becomeItachi) }
     @objc func flames() { engine.cast(.blackFlames) }
     @objc func redMoon() { engine.cast(.redMoon) }

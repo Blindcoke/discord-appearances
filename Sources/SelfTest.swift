@@ -203,6 +203,105 @@ func selfTest(_ which: String) -> Bool {
         check(s.ball != nil, "short dropout keeps the fireball")
         _ = run(0.5) { _ in [] }
         check(s.ball == nil, "fireball goes out when the hand is gone")
+        // Crying: a fist on each eye of a face that is being tracked
+        var facing = Face()
+        facing.confidence = 1
+        let closed = [false, false, false, false, false]
+        /// Where each hand's knuckles are, in eye distances from between the eyes.
+        func cries(_ seconds: Double, _ shape: [Bool] = closed, hidden: Bool = false, _ at: (Float) -> [SIMD2<Float>]) -> Int {
+            var n = 0
+            _ = s.read([], face: facing, at: now)
+            var f = facing
+            if hidden { f.confidence = 0 }
+            for k in 0..<Int(seconds * 30) {
+                now += 1.0 / 30
+                let hands = at(Float(k) / 30).map { hand(shape, spread: 0.05, at: f.centre + $0 * f.scale - SIMD2(0, 0.06)) }
+                if s.read(hands, face: f, at: now) == .cry { n += 1 }
+            }
+            for _ in 0..<60 {
+                now += 1.0 / 30
+                _ = s.read([], face: facing, at: now)
+            }
+            return n
+        }
+        let eyes = [SIMD2<Float>(-0.6, -0.1), SIMD2(0.6, -0.1)]
+        check(cries(2) { _ in eyes } == 1, "two fists on the eyes fire once")
+        check(cries(2) { t in eyes.map { $0 + SIMD2(0.25 * sin(t * 14), 0.1 * cos(t * 14)) } } == 1, "rubbing both eyes fires once")
+        check(cries(2, hidden: true) { _ in eyes } == 1, "fists that hide the face still count")
+        check(cries(2) { Int($0 * 30) % 3 == 0 ? [eyes[0]] : eyes } == 1, "losing one fist for a moment is forgiven")
+        check(cries(0.2) { _ in eyes } == 0, "fists passing the eyes do nothing")
+        check(cries(2) { _ in [eyes[1]] } == 0, "one fist is not crying")
+        check(cries(2) { _ in eyes.map { $0 - SIMD2(0, 1.9) } } == 0, "leaning your chin on your fists is not crying")
+        check(cries(2) { _ in eyes.map { $0 * SIMD2(5, 1) } } == 0, "fists beside the head are not crying")
+        check(cries(2, openHand) { _ in eyes } == 0, "covering your face with open hands is not crying")
+        // Hands on the face touch each other by accident; the same touch in front of the chest is a real knuckle crack
+        func cracks(at y: Float, x: Float = 0, hidden: Bool = false) -> Int {
+            let move = facing.centre + SIMD2(x, y) * facing.scale - SIMD2(0.9, 0.4)
+            func moved(_ h: Hand) -> Hand { Hand(h.joints.mapValues { $0 + move })! }
+            var n = 0
+            for pair in [[moved(h1), moved(h2c)], [moved(crack)]] {
+                var f = facing
+                _ = s.read([], face: f, at: now)
+                if hidden { f.confidence = 0 }
+                for _ in 0..<60 {
+                    now += 1.0 / 30
+                    if s.read(pair, face: f, at: now) == .crack { n += 1 }
+                }
+                for _ in 0..<90 {
+                    now += 1.0 / 30
+                    _ = s.read([], face: facing, at: now)
+                }
+            }
+            return n
+        }
+        check(cracks(at: -0.8) == 0, "hands on the face are not a knuckle crack")
+        check(cracks(at: -0.8, hidden: true) == 0, "hands hiding the face are not a knuckle crack")
+        check(cracks(at: -2) == 0, "hands under the chin are not a knuckle crack")
+        check(cracks(at: -1, x: 2.4) == 2 && cracks(at: -1, x: -2.4) == 2, "knuckle cracks beside the face still work")
+        check(cracks(at: -4.6) == 2, "knuckle cracks in front of the chest still work")
+        facing.confidence = 0
+        now += 11  // long enough to forget where the face was
+        check(cries(2) { _ in eyes } == 0, "no face, no crying")
+        for t in ["Nothing ever happens.", "bro, nothing ever happens"] { check(Spell.heard(english: t) == [.nothing], "hears \(t)") }
+        for t in ["Billions must die!", "the west has fallen, billions must die"] {
+            check(Spell.heard(english: t) == [.billions], "hears \(t)")
+        }
+        for t in ["Nothing happened", "nothing ever works", "billions of dollars", "he must die in the game", "it happens"] {
+            check(Spell.heard(english: t).isEmpty, "ignores \(t)")
+        }
+        do {  // the teacher's stick: joints only
+            func hand(_ x: Float, _ y: Float, tip: Bool = true) -> Stick.Joints {
+                var j: Stick.Joints = [
+                    .wrist: [x, y], .thumbTip: [x - 0.05, y + 0.08], .middlePIP: [x, y + 0.12], .ringPIP: [x + 0.03, y + 0.11],
+                ]
+                if tip { j[.indexTip] = [x - 0.02, y + 0.2] }
+                return j
+            }
+            var s = Stick()
+            let start = SIMD2<Float>(1.1, 0.6)
+            var now = 0.0
+            func go(_ h: [Stick.Joints]) {
+                now += 1.0 / 30
+                s.follow(h, from: start, at: now)
+            }
+            for k in 0..<60 { go([hand(0.3 + (k % 2 == 0 ? 0.004 : 0), 0.05)]) }
+            check(!s.held, "stick: a trembling hand does not take it")
+            for k in 0...30 { go([hand(0.3 + Float(k) * 0.005, 0.05, tip: k % 3 != 0)]) }  // low, and the finger comes and goes
+            check(s.held && s.target.x > 1.3 && abs(s.target.y - 0.6) < 0.02, "stick: a low, half-seen hand moves it \(s.target)")
+            let before = s.target
+            go([])
+            go([hand(0.45, 0.05)])
+            check(simd_distance(s.target, before) < 0.02, "stick: losing the hand for a frame changes nothing")
+            for _ in 0..<30 { go([]) }
+            for _ in 0..<5 { go([hand(1.5, 0.5)]) }
+            check(simd_distance(s.target, before) < 0.02, "stick: another hand picks it up without a jump")
+            for k in 0...5 { go([hand(1.5, 0.5 - Float(k) * 0.01), hand(0.3, 0.3)]) }
+            check(s.target.y < before.y - 0.08 && abs(s.target.x - before.x) < 0.02, "stick: a second hand does not pull it \(s.target)")
+            for k in 0...60 { go([hand(1.5 - Float(k) * 0.02, 0.45 + Float(k) * 0.01)]) }
+            check(s.target == SIMD2(Stick.low.x, Stick.high.y), "stick: it never leaves the board \(s.target)")
+        }
+        for t in ["Hypergamy", "let me explain hypergamy", "hyper gamy"] { check(Spell.heard(english: t) == [.hypergamy], "hears \(t)") }
+        for t in ["hyper gaming chair", "a hyper game", "gaming", "hypertension"] { check(Spell.heard(english: t).isEmpty, "ignores \(t)") }
         for t in ["Amaterasu", "OK guys watch this I'm a terrasu.", "Emmaaterasu"] {
             check(Spell.heard(english: t) == [.amaterasu], "hears \(t)")
         }
@@ -345,10 +444,10 @@ func selfTest(_ which: String) -> Bool {
                 let palm = testHand(openHand, at: CGPoint(x: 1440, y: 470), scale: 1.5, over: me)
                 let two = testHand(twoFingers, at: CGPoint(x: 1130, y: 300), scale: 1.05, together: true, over: me)
                 var clock = 22.0
-                func play(_ i: CIImage, _ seconds: Double, t: Double = 9) -> CIImage {
+                func play(_ i: CIImage, _ seconds: Double, t: Double = 9, fps: Double = 30) -> CIImage {
                     var o = i
-                    for _ in 0..<Int(seconds * 30) {
-                        clock += 1.0 / 30
+                    for _ in 0..<Int((seconds * fps).rounded()) {
+                        clock += 1 / fps
                         autoreleasepool { o = fx.render(t: t, live: i, mask: shape, plate: nil, clock: clock) }
                     }
                     return o
@@ -434,6 +533,133 @@ func selfTest(_ which: String) -> Bool {
                 fx.handSigns = false
                 check(diff(px(play(palm, 1.5)), px(play(palm, 0.1))) < 1 && !fx.busy, "\(name): signs can be turned off")
                 fx.handSigns = true
+                // Chud
+                fx.reset()
+                _ = play(me, 1)
+                fx.cast(.nothing)
+                check(minAlpha(play(me, 0.9)) == 255 && !fx.chud && fx.busy, "\(name): a phrase scribbles over the old look")
+                _ = play(me, 1.7)
+                check(fx.chud && !fx.busy, "\(name): Chud appears")
+                let drawn = px(play(me, 10, fps: 10))  // tears dried, handwriting gone
+                print("\(name): Chud differs from before by", diff(drawn, calm))
+                check(diff(drawn, calm) > 8, "\(name): Chud is a drawing \(diff(drawn, calm))")
+                check(diff(px(play(palm, 2)), drawn) < 12 && fx.ballLevel == 0, "\(name): Chud has no fireball")
+                _ = play(me, 1)
+                for p in [Effect.Power.blackFlames, .kagune, .crows] {
+                    fx.cast(p)
+                    _ = play(me, 0.1)
+                    check(!fx.busy && fx.chud, "\(name): Chud has no \(p)")
+                }
+                for (p, seconds) in [(Effect.Power.nothing, 9.0), (.becomeChud, 9.0)] {
+                    fx.cast(p)
+                    let mid = play(me, 2.2)
+                    check(diff(px(mid), drawn) > 20 && minAlpha(mid) == 255 && fx.busy && fx.chud, "\(name): \(p) plays as Chud")
+                    check(diff(px(play(me, seconds - 2, fps: 10)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): \(p) ends cleanly")
+                }
+                let press = testHand(openHand, at: CGPoint(x: 1534, y: 330), scale: 0.9, over: me)
+                fx.cast(.billions)
+                let waiting = play(me, 6, fps: 10)
+                check(fx.busy && fx.pressedAt == nil && diff(px(waiting), drawn) > 1, "\(name): the button waits for a hand")
+                _ = play(press, 0.4)
+                check(fx.pressedAt != nil, "\(name): a hand presses the button")
+                let alarm = play(me, 1.5)
+                check(diff(px(alarm), drawn) > 20 && minAlpha(alarm) == 255, "\(name): pressing it sets off the alarm")
+                check(diff(px(play(me, 8.6, fps: 10)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): and then nothing ever happens")
+                fx.cast(.billions)
+                _ = play(press, 3)
+                check(fx.pressedAt == nil, "\(name): a hand already there does not press it")
+                _ = play(me, 18, fps: 10)
+                check(!fx.busy && fx.pressedAt == nil, "\(name): an ignored button goes away")
+                fx.handSigns = false
+                fx.cast(.billions)
+                _ = play(me, 2)
+                check(fx.pressedAt != nil, "\(name): without hand signs it presses itself")
+                _ = play(me, 10, fps: 10)
+                fx.handSigns = true
+                // the teacher
+                fx.cast(.hypergamy)
+                _ = play(me, 1)
+                check(fx.chud && fx.busy, "\(name): the teacher is scribbled in")
+                func colour(_ i: CIImage) -> Int {  // the chart's blue arrows: how much less red than blue that part of the board is
+                    var b = [UInt8](repeating: 0, count: 4)
+                    let r = CGRect(x: 1420, y: 700, width: 60, height: 150)
+                    fx.ci.render(
+                        i.cropped(to: r).applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: r)]),
+                        toBitmap: &b,
+                        rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: rgb)
+                    return Int(b[2]) - Int(b[0])
+                }
+                let first = play(me, 1.5)  // the scribble has just gone
+                check(fx.teacher && !fx.busy && colour(first) > 25, "\(name): the board is full from the start")
+                let lesson = play(me, 3, fps: 10)
+                check(fx.pointer == TeacherArt.rest, "\(name): the stick is still until a hand moves it")
+                let lessonPx = px(lesson)
+                let lessonBlue = colour(lesson)
+                check(fx.teacher && !fx.busy && minAlpha(lesson) == 255, "\(name): the teacher appears")
+                check(diff(px(play(room, 2)), lessonPx) < 3, "\(name): the class goes on, and shows nothing of your room, without a face")
+                func sweep(_ from: CGPoint, _ to: CGPoint, _ seconds: Double) {
+                    let n = Int(seconds * 30)
+                    for k in 1...n {
+                        let m = Double(k) / Double(n)
+                        let at = CGPoint(x: from.x + (to.x - from.x) * m, y: from.y + (to.y - from.y) * m)
+                        _ = play(testHand(pointing, at: at, over: me), 1.0 / 30)
+                    }
+                }
+                let (a, b) = (CGPoint(x: 350, y: 350), CGPoint(x: 560, y: 480))  // far from the board
+                _ = play(testHand(pointing, at: a, over: me), 1)
+                check(!fx.stick.held, "\(name): a resting hand leaves the stick alone")
+                sweep(a, b, 1)
+                let up = fx.pointer
+                check(fx.stick.held, "\(name): a moving hand takes the stick")
+                sweep(b, a, 1)
+                let down = fx.pointer
+                check(up.x - down.x > 0.25 && up.y - down.y > 0.12, "\(name): the stick follows the hand \(up) \(down)")
+                _ = play(me, 1)
+                let left = fx.pointer
+                _ = play(me, 2)
+                check(fx.stick.held && simd_distance(left, fx.pointer) < 0.01, "\(name): the stick stays where it is left")
+                fx.cast(.nothing)
+                let other = play(me, 1)
+                check(simd_distance(left, fx.pointer) < 0.01, "\(name): a new page leaves the stick alone")
+                check(
+                    fx.page == 1 && !fx.busy && lessonBlue > 25 && abs(colour(other)) < 8,
+                    "\(name): nothing ever happens on the board too \(lessonBlue) \(colour(other))")
+                fx.cast(.hypergamy)
+                _ = play(me, 1)
+                check(fx.page == 0 && fx.teacher && !fx.busy, "\(name): the lesson can be repeated")
+                check(play(palm, 1).extent == full && fx.ballLevel == 0, "\(name): the teacher has no fireball")
+                fx.cast(.becomeKaneki)
+                _ = play(me, 4, fps: 10)
+                check(fx.kaneki && !fx.busy, "\(name): the teacher can become Kaneki")
+                fx.cast(.hypergamy)
+                _ = play(me, 3, fps: 10)
+                fx.cast(.becomeChud)
+                let back = play(me, 13, fps: 10)
+                check(fx.chud && !fx.busy && diff(px(back), drawn) < 1.5, "\(name): the teacher can become Chud again")
+                func pupils(_ i: CIImage) -> [Bool] {  // is there a dark pupil in the left and right eye?
+                    [CGPoint(x: 875, y: 604), CGPoint(x: 1043, y: 602)].map { p in
+                        var b = [UInt8](repeating: 0, count: 4)
+                        let r = CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)
+                        fx.ci.render(
+                            i.cropped(to: r).applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: r)]),
+                            toBitmap: &b, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: rgb)
+                        return b[0] < 90
+                    }
+                }
+                check(pupils(play(me, 1)) == [true, true], "\(name): Chud's eyes are open when yours are")
+                check(pupils(play(testPerson(blink: 0.95, bg: room), 1)) == [false, false], "\(name): Chud closes his eyes with you")
+                check(pupils(play(me, 1)) == [true, true], "\(name): Chud's eyes open again")
+                check(minAlpha(play(room, 1)) == 255, "\(name): Chud works without a face")
+                _ = play(me, 1)
+                fx.cast(.becomeKaneki)
+                _ = play(me, 4, fps: 10)
+                check(fx.kaneki && !fx.busy, "\(name): Chud can become Kaneki")
+                fx.cast(.becomeChud)
+                _ = play(me, 3, fps: 10)
+                check(fx.chud && !fx.busy, "\(name): Kaneki can become Chud")
+                _ = play(two, 0.7)
+                check(fx.busy, "\(name): two fingers summon the crows over Chud")
+                check(diff(px(play(me, 5.8, fps: 10)), calm) < 0.6 && fx.look == .itachi && !fx.busy, "\(name): Chud returns to Itachi")
             }
             do {  // the camera's native 420v format must look the same as RGB
                 var p: CVPixelBuffer?
@@ -530,6 +756,15 @@ func selfTest(_ which: String) -> Bool {
                 check(fps > 29, "\(name): holds 30 fps")
                 check(Double(late) <= Double(ms.count) * 0.03, "\(name): late frames")
             }
+            if which == "speed-chud" {
+                run("scribble + nothing", seconds: 11, costume: true, plate: nil, power: .becomeChud, then: .nothing, from: cams) { _ in 9 }
+                run("scribble + teacher", seconds: 9, costume: true, plate: nil, power: .becomeChud, then: .hypergamy, from: cams) { _ in 9
+                }
+                run("scribble + billions", seconds: 9, costume: true, plate: nil, power: .becomeChud, then: .billions, from: cams) { _ in 9
+                }
+                print("\(which): \(passed) passed, \(failed) failed")
+                return failed == 0
+            }
             if which == "speed-kaneki" {
                 let palms = cams.map { c -> CVPixelBuffer in
                     let p = buffer(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
@@ -601,7 +836,9 @@ func voiceTest(_ check: (Bool, String) -> Void) async {
         ("Milena", "Ошиете йо!", .countdown), ("Lesya", "Ошіете йо!", .countdown),
         ("Samantha", "Oshiete yo!", .countdown), ("Kyoko", "千引く七！", .countdown),
     ]
+    yes += en.flatMap { [($0, "Nothing ever happens.", .nothing), ($0, "Billions must die!", .billions), ($0, "Hypergamy!", .hypergamy)] }
     let no = [
+        ("Daniel", "Nothing happened yesterday, it never works."), ("Samantha", "They spent billions, so it must be good."),
         ("Milena", "Я гуляю в парке с друзьями."), ("Milena", "Скоро летние каникулы и тысяча рублей."),
         ("Milena", "Сегодня минус пять градусов, встретимся в семь."),
         ("Daniel", "Can you keep the candy in the kitchen?"), ("Karen", "I am a fool, Tokyo is really cool in spring."),
