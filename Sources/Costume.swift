@@ -8,6 +8,7 @@ struct Face {
     var centre = SIMD2<Float>(0.889, 0.6), scale: Float = 0.12, roll: Float = 0, yaw: Float = 0, pitch: Float = 0, bodyRoll: Float = 0
     var eyeL = SIMD4<Float>.zero, eyeR = SIMD4<Float>.zero, shapeL = SIMD4<Float>.zero, shapeR = SIMD4<Float>.zero
     var cheek = SIMD2<Float>(0.889, 0.5), confidence: Float = 0, sway: Float = 0, swaySpeed: Float = 0
+    var mouth: Float = 0  // gap between the lips, in eye distances
 }
 
 final class FaceTracker {
@@ -16,6 +17,7 @@ final class FaceTracker {
     private let req = VNDetectFaceLandmarksRequest()
     private var openEye: Float = 0  // how open the eyes normally are, to spot blinks for any eye shape
     private var seen = false, misses = 0
+    var covered = false  // hands are in front of the face
     func reset() {
         face = Face()
         seen = false
@@ -28,7 +30,7 @@ final class FaceTracker {
         guard let o = req.results?.max(by: { $0.boundingBox.width < $1.boundingBox.width }), o.boundingBox.width > 0.04, var f = measure(o)
         else {
             misses += 1  // ride out short dropouts, then fade the costume away
-            if misses > 8 { face.confidence = max(0, face.confidence - 0.08) }
+            if misses > (covered ? 150 : 8) { face.confidence = max(0, face.confidence - 0.08) }
             if misses > 25 { seen = false }
             return
         }
@@ -61,6 +63,7 @@ final class FaceTracker {
         face.pitch += (f.pitch - face.pitch) * slow * 0.7
         face.bodyRoll += (f.roll * 0.2 - face.bodyRoll) * 0.1
         face.cheek = f.cheek
+        face.mouth += (f.mouth - face.mouth) * 0.6
         func eye(_ a: SIMD4<Float>, _ b: SIMD4<Float>) -> SIMD4<Float> {
             SIMD4(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * slow, a.w + (b.w - a.w) * k)
         }
@@ -117,6 +120,7 @@ final class FaceTracker {
         (f.eyeL, f.shapeL) = eye(a, pupils.count == 2 ? pupils[0] : nil)
         (f.eyeR, f.shapeR) = eye(b, pupils.count == 2 ? pupils[1] : nil)
         let mouth = mean(pts(lips))
+        if let p = l.innerLips.map(pts)?.map({ simd_dot($0, up) }), let hi = p.max(), let lo = p.min() { f.mouth = (hi - lo) / f.scale }
         f.cheek = (f.yaw > 0 ? mean(a) : mean(b)) * 0.5 + mouth * 0.5
         return f
     }

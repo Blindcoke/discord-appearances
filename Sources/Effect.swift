@@ -23,7 +23,8 @@ func fitFill(_ i: CIImage) -> CIImage {
 }
 
 private struct Uniforms {
-    var time, env, env2, flags, head, headR, eyeL, eyeR, shapeL, shapeR, skin, light, power, ball, spell, view, kaneki, claw: SIMD4<Float>
+    var time, env, env2, flags, head, headR, eyeL, eyeR, shapeL, shapeR, skin, light, power, ball, spell, view, kaneki, claw, chud,
+        chudPlay: SIMD4<Float>
 }
 
 /// A shape in GPU memory.
@@ -67,12 +68,12 @@ final class Effect {
     private var flock = Flock()
     private let dev: MTLDevice, queue: MTLCommandQueue
     private let skyP, crowP, copyP, dressP, hideP, headP, strandP, finalP, handP, blackP, ballP, powerP, kanekiP, ghoulP,
-        ghoulSkyP: MTLRenderPipelineState
+        ghoulSkyP, chudP, chudPlayP: MTLRenderPipelineState
     private let depthOn, depthOff: MTLDepthStencilState
     private let crow, plume, occluder, cap, band, hair, strands, kanekiHair, kanekiStrands, ghoulMask: Mesh, instances: MTLBuffer
     private let liveT, maskT, plateT, skyT, dressT, dressM, softT, softIn, tmp, nearBlur, msColor, msDress, msMask, depth, cloudT,
         badgeT, kanekiMaskT, handT, blackT, fireT, brokenT: MTLTexture
-    private let layers: [MTLTexture]
+    private let layers, chudSheets: [MTLTexture]
     private var outs: [MTLTexture] = [], turn = 0, frame = 0
     private let shrink: MPSImageBilinearScale
     private let softBlur, lensBlur: MPSImageGaussianBlur
@@ -91,7 +92,7 @@ final class Effect {
         ci = CIContext(mtlCommandQueue: queue, options: [.workingColorSpace: rgb, .cacheIntermediates: false])
         let d = dev
         let lib: MTLLibrary
-        do { lib = try d.makeLibrary(source: shaderSource, options: nil) } catch { fatalError("shader: \(error)") }
+        do { lib = try d.makeLibrary(source: shaderSource + chudShaderSource, options: nil) } catch { fatalError("shader: \(error)") }
         func pipe(
             _ v: String, _ f: String, _ fmts: [MTLPixelFormat], samples: Int = 1, depth: Bool = false, cover: Bool = false,
             add: Bool = false, over: Bool = false, write: Bool = true
@@ -140,6 +141,8 @@ final class Effect {
         powerP = pipe("fullVS", "powerFS", [c8])
         kanekiP = pipe("fullVS", "kanekiFS", [c8, .r8Unorm], samples: 4, depth: true)
         ghoulP = pipe("fullVS", "ghoulFS", [c8])
+        chudP = pipe("fullVS", "chudFS", [c8, .r8Unorm], samples: 4, depth: true)
+        chudPlayP = pipe("fullVS", "chudPlayFS", [c8])
         ghoulSkyP = pipe("fullVS", "ghoulSkyFS", [c8])
         func ds(_ on: Bool) -> MTLDepthStencilState {
             let s = MTLDepthStencilDescriptor()
@@ -174,6 +177,7 @@ final class Effect {
         kanekiHair = buf(ghoulWig.under)
         kanekiStrands = buf(ghoulWig.strands)
         ghoulMask = buf(HeadMesh.ghoulMask())
+        chudSheets = ChudArt.sheets(d, blit)
         blit.endEncoding()
         load.commit()
         instances = d.makeBuffer(length: 12000 * MemoryLayout<Inst>.stride, options: .storageModeShared)!
@@ -240,7 +244,7 @@ final class Effect {
         returning = false
         returnToItachi = false
         spell = nil
-        kaneki = false
+        look = .itachi
         changeAt = nil
         ballLevel = 0
         hands.reset()
@@ -249,15 +253,18 @@ final class Effect {
 
     // MARK: Powers
 
-    enum Power { case crows, blackFlames, redMoon, eyes, kagune, kakugan, becomeKaneki, becomeItachi }
-    /// The second look, Ken Kaneki (One-Eyed Ghoul). Every new entrance starts without it.
-    private(set) var kaneki = false
-    private var changeAt: Double?, changeToKaneki = false, shattered = false, clawLean: Float = 0
+    enum Power { case crows, blackFlames, redMoon, eyes, kagune, kakugan, becomeKaneki, becomeItachi, becomeChud, nothing, billions }
+    enum Look { case itachi, kaneki, chud }
+    /// Every new entrance starts as Itachi.
+    private(set) var look = Look.itachi
+    var kaneki: Bool { look == .kaneki }
+    var chud: Bool { look == .chud }
+    private var changeAt: Double?, changeTo = Look.kaneki, chudAt = 0.0, shattered = false, clawLean: Float = 0
     /// Anime impact & crimson cracks spread, then the picture shatters and the new look emerges behind it.
-    static let breakAt = 1.1, changeLength = 3.6
+    static let breakAt = 1.1, changeLength = 3.6, scribbleLength = 2.4
     static let vanish = 1.5, burstLength = vanish + (duration - 0.25) / 1.25
-    static let lengths: [Power: Double] = [.blackFlames: 8, .redMoon: 9, .eyes: 5.6, .kagune: 9, .kakugan: 5.6]
-    private var wantedPower: Power?, lastBreak: Double?
+    static let lengths: [Power: Double] = [.blackFlames: 8, .redMoon: 9, .eyes: 5.6, .kagune: 9, .kakugan: 5.6, .nothing: 9, .billions: 6]
+    private var wantedPower: Power?, lastBreak: Double?, handsLogged = 0.0
     /// Starts at the next frame, unless another one (or the entrance) is still playing.
     func cast(_ p: Power) { wantedPower = p }
     var busy: Bool { burstAt != nil || spell != nil || changeAt != nil }
@@ -266,11 +273,22 @@ final class Effect {
     private func powers(_ t: Double, _ clock: Double, live: Bool) -> (t: Double, backwards: Bool) {
         let dt = min(0.1, max(0, clock - (lastClock ?? clock)))
         lastClock = clock
+        if handSigns, live, hands.found > 0, clock - handsLogged > 0.5 {  // positions only, to see why a gesture was missed
+            handsLogged = clock
+            let f = tracker.face
+            let list = hands.hands.map { h -> String in
+                let p = (h.palm - f.centre) / f.scale
+                return String(format: "%@%@ %.1f,%.1f", "\(h.pose)", h.fist ? " fist" : "", p.x, p.y)
+            }
+            log.info("hands \(self.hands.found) face \(f.confidence): \(list.joined(separator: " | "), privacy: .public)")
+        }
         if handSigns, live, let sign = signs.read(hands.hands, face: tracker.face, at: clock), wantedPower == nil {
+            log.notice("gesture \(String(describing: sign), privacy: .public)")
             switch sign {
             case .seal: wantedPower = .becomeItachi
             case .crack: wantedPower = .becomeKaneki
             case .kagune: wantedPower = .kagune
+            case .cry: wantedPower = .becomeChud
             }
         }
         if let b = burstAt, clock - b >= Effect.burstLength { burstAt = nil }
@@ -279,10 +297,11 @@ final class Effect {
         if let c = changeAt {
             if clock - c >= Effect.breakAt, lastBreak != c {
                 lastBreak = c
-                kaneki = changeToKaneki
+                look = changeTo
+                chudAt = clock
                 shattered = true  // keep the last picture of the old look: its pieces fly away
             }
-            if clock - c >= Effect.changeLength { changeAt = nil }
+            if clock - c >= (changeTo == .chud ? Effect.scribbleLength : Effect.changeLength) { changeAt = nil }
         }
         if !live || t < Effect.duration {
             burstAt = nil
@@ -295,7 +314,7 @@ final class Effect {
         if let w = wantedPower, !busy {
             if w == .becomeKaneki {
                 if !kaneki {
-                    changeToKaneki = true
+                    changeTo = .kaneki
                     changeAt = clock
                     if !costume { tracker.reset() }
                 } else {
@@ -305,12 +324,20 @@ final class Effect {
                 }
             } else if w == .becomeItachi {
                 // Switching from Kaneki to Itachi uses Itachi's own 3D crow swarm & blood-moon burst (never Kaneki's glass shatter)
-                returnToItachi = kaneki
+                returnToItachi = look != .itachi
                 burstAt = clock
                 flock = Flock()
                 retargetedAt = nil
                 returning = false
-            } else if kaneki || w == .kagune || w == .kakugan {  // each look has its own powers
+            } else if w == .becomeChud || w == .nothing || w == .billions {
+                if chud {  // already here: play the phrase instead
+                    spell = (w == .billions ? .billions : .nothing, clock)
+                } else {
+                    changeTo = .chud
+                    changeAt = clock
+                    if !costume { tracker.reset() }
+                }
+            } else if look != .itachi || w == .kagune || w == .kakugan {  // each look has its own powers
                 if kaneki {
                     if w == .kagune {
                         spell = (.kagune, clock)
@@ -331,7 +358,7 @@ final class Effect {
             }
         }
         wantedPower = nil
-        if let b = signs.ball, handSigns, burstAt == nil {
+        if let b = signs.ball, handSigns, burstAt == nil, !chud {
             if ballLevel == 0 { ballAge = 0 }
             ballLevel = min(1, ballLevel + dt / 0.9)
             ball = SIMD4(b.at.x, b.at.y + b.size * 0.3, b.size, 0)
@@ -349,7 +376,7 @@ final class Effect {
                 returning = true
                 retargetedAt = nil
                 if returnToItachi {
-                    kaneki = false
+                    look = .itachi
                     returnToItachi = false
                 }
             }
@@ -424,9 +451,14 @@ final class Effect {
         let changeFor = changeAt.map { clock - $0 }
         let kaguneFor = since(.kagune, clock)
         let kakuganFor = since(.kakugan, clock)
-        let costume = self.costume || kaneki
+        let costume = self.costume || look != .itachi
+        let nothingFor = since(.nothing, clock)
+        let billionsFor = since(.billions, clock)
+        let scribbling = changeFor != nil && changeTo == .chud
         let casting = spell != nil || changeFor != nil
-        let follow = costume || moonFor != nil || eyesFor != nil || kakuganFor != nil || changeFor != nil  // needs the face
+        let follow =
+            costume || moonFor != nil || eyesFor != nil || kakuganFor != nil || changeFor != nil  // needs the face
+            || (handSigns && !hands.hands.isEmpty)  // to tell where a hand is on it
         let power = casting || ballLevel > 0
         let intro = moved < Effect.duration || input == nil
         let t = input == nil ? min(moved, 1) : moved
@@ -435,6 +467,7 @@ final class Effect {
             pendingLive = nil
             pendingMask = nil
             if handSigns { DispatchQueue.global(qos: .userInteractive).async(group: vision) { [self] in hands.update(live) } }
+            if follow { DispatchQueue.global(qos: .userInteractive).async(group: vision) { [self] in tracker.update(live) } }
             return live
         }
         var m = given
@@ -445,14 +478,18 @@ final class Effect {
             // Vision studies the newest frame while the GPU draws the one before it: 33 ms of delay, but always aligned.
             let newest = live!
             let q = DispatchQueue.global(qos: .userInteractive)
-            func look() {
+            func study() {
                 pendingLive = newest
+                let at = tracker.face
+                tracker.covered = hands.hands.contains { h in  // keep the look on while hands hide the face
+                    h.joints.values.contains { simd_distance($0, at.centre) < at.scale * 1.3 }
+                }
                 if needMask { q.async(group: vision) { [self] in pendingMask = mask(newest) } }
                 if follow { q.async(group: vision) { [self] in tracker.update(newest) } }
                 if handSigns, !intro { q.async(group: vision) { [self] in hands.update(newest) } }
             }
             if pendingLive == nil || (needMask && pendingMask == nil) {
-                look()
+                study()
                 vision.wait()
             }
             live = pendingLive
@@ -461,7 +498,7 @@ final class Effect {
             fingers = handSigns && !intro && costume ? hands.hands.flatMap(\.bones) : []
             frame += 1
             if costume, skin.w == 0 || frame % 6 == 0 { sampleLight(live!, f) }
-            look()
+            study()
         } else {
             pendingLive = nil
             pendingMask = nil
@@ -497,7 +534,7 @@ final class Effect {
         let near = Double(f.confidence) * push
         let zoom = 1 + (max(1.5, min(3.6, 0.58 / Double(f.scale))) - 1) * near + 0.05 * near * sin(clock * 0.9)
         let aim = focus ?? SIMD2(0.889, 0.5)
-        func look(_ c: Float, _ size: Float) -> Float {  // stay inside the picture
+        func framed(_ c: Float, _ size: Float) -> Float {  // stay inside the picture
             let half = Float(0.5 / zoom)
             return max(half, min(1 - half, 0.5 + (c / size - 0.5) * Float(near)))
         }
@@ -524,11 +561,19 @@ final class Effect {
             spell: SIMD4(
                 Float(moonFor.map { 2.3 * pow(smooth(0.35, 1.9, $0), 1.5) * (1 - smooth(7.7, 8.9, $0)) } ?? 0), Float(moonFor ?? 0),
                 Float(eyesFor != nil ? push : 0), Float(eyesFor.map { smooth(2.5, 3.0, $0) } ?? 0)),
-            view: SIMD4(look(aim.x, 1.77777778), look(aim.y, 1), Float(1 / zoom), Float(speed * Double(f.confidence))),
+            view: SIMD4(framed(aim.x, 1.77777778), framed(aim.y, 1), Float(1 / zoom), Float(speed * Double(f.confidence))),
             kaneki: SIMD4(
                 kaneki ? 1 : 0, Float(changeFor ?? -1),
                 Float(kaguneFor.map { smooth(0, 1.5, $0) * (1 - smooth(7.6, 9, $0)) } ?? 0), Float(kaguneFor ?? 0)),
-            claw: SIMD4(kaneki && !intro ? Float(ballLevel) : 0, clawLean, ball.z, Float(kakuganFor != nil ? push : 0)))
+            claw: SIMD4(kaneki && !intro ? Float(ballLevel) : 0, clawLean, ball.z, Float(kakuganFor != nil ? push : 0)),
+            chud: SIMD4(
+                chud ? 1 : 0, 130 * min(1, max(0, (f.mouth - 0.07) / 0.3)),
+                Float(
+                    max(
+                        smooth(0.9, 2.2, clock - chudAt) * (1 - smooth(6.5, 7.5, clock - chudAt)),
+                        nothingFor.map { smooth(0.3, 1.5, $0) * (1 - smooth(7.8, 8.9, $0)) } ?? 0)),
+                Float(smooth(0.9, 3.0, clock - chudAt) + smooth(9, 10, clock - chudAt))),
+            chudPlay: SIMD4(Float(changeFor ?? -1), scribbling ? 1 : 0, Float(nothingFor ?? -1), Float(billionsFor ?? -1)))
         let ub = MemoryLayout<Uniforms>.stride
         func pass(_ targets: [(MTLTexture, MTLTexture?)], clear: Bool, depth z: Bool = false, _ body: (MTLRenderCommandEncoder) -> Void) {
             let d = MTLRenderPassDescriptor()
@@ -582,12 +627,12 @@ final class Effect {
         }
         if live != nil {  // the person, in costume
             pass([(msDress, intro || power ? dressT : out), (msMask, dressM)], clear: true, depth: true) { e in
-                e.setRenderPipelineState(kaneki ? kanekiP : dressP)
+                e.setRenderPipelineState(chud ? chudP : kaneki ? kanekiP : dressP)
                 e.setDepthStencilState(depthOff)
                 e.setFragmentBytes(&u, length: ub, index: 0)
-                e.setFragmentTextures([liveT, maskT, cloudT, handT], range: 0..<4)
+                e.setFragmentTextures([liveT, maskT, cloudT, handT] + chudSheets, range: 0..<7)
                 e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                guard wear > 0, f.confidence > 0.01, !intro || t > 1.6 else { return }
+                guard !chud, wear > 0, f.confidence > 0.01, !intro || t > 1.6 else { return }
                 e.setDepthStencilState(depthOn)
                 e.setVertexBytes(&u, length: ub, index: 1)
                 e.setFragmentTextures([kaneki ? kanekiMaskT : badgeT, handT], range: 0..<2)
@@ -685,7 +730,9 @@ final class Effect {
             }
             if ballLevel > 0, !kaneki { quad(fireT, ballP, []) }
             if moonFor != nil { quad(skyT, skyP, []) }
-            if kaneki || changeFor != nil {
+            if scribbling || (chud && changeFor == nil) {
+                quad(out, chudPlayP, [dressT, dressM, chudSheets[2]])
+            } else if kaneki || changeFor != nil {
                 if kaguneFor != nil || (kaneki && changeFor.map({ $0 >= Effect.breakAt }) == true) {
                     quad(skyT, ghoulSkyP, [])
                 }
