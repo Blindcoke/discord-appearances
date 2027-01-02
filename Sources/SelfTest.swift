@@ -269,6 +269,8 @@ func selfTest(_ which: String) -> Bool {
         for t in ["Nothing happened", "nothing ever works", "billions of dollars", "he must die in the game", "it happens"] {
             check(Spell.heard(english: t).isEmpty, "ignores \(t)")
         }
+        for t in ["Hypergamy", "let me explain hypergamy", "hyper gamy"] { check(Spell.heard(english: t) == [.hypergamy], "hears \(t)") }
+        for t in ["hyper gaming chair", "a hyper game", "gaming", "hypertension"] { check(Spell.heard(english: t).isEmpty, "ignores \(t)") }
         for t in ["Amaterasu", "OK guys watch this I'm a terrasu.", "Emmaaterasu"] {
             check(Spell.heard(english: t) == [.amaterasu], "hears \(t)")
         }
@@ -411,10 +413,10 @@ func selfTest(_ which: String) -> Bool {
                 let palm = testHand(openHand, at: CGPoint(x: 1440, y: 470), scale: 1.5, over: me)
                 let two = testHand(twoFingers, at: CGPoint(x: 1130, y: 300), scale: 1.05, together: true, over: me)
                 var clock = 22.0
-                func play(_ i: CIImage, _ seconds: Double, t: Double = 9) -> CIImage {
+                func play(_ i: CIImage, _ seconds: Double, t: Double = 9, fps: Double = 30) -> CIImage {
                     var o = i
-                    for _ in 0..<Int(seconds * 30) {
-                        clock += 1.0 / 30
+                    for _ in 0..<Int((seconds * fps).rounded()) {
+                        clock += 1 / fps
                         autoreleasepool { o = fx.render(t: t, live: i, mask: shape, plate: nil, clock: clock) }
                     }
                     return o
@@ -507,7 +509,7 @@ func selfTest(_ which: String) -> Bool {
                 check(minAlpha(play(me, 0.9)) == 255 && !fx.chud && fx.busy, "\(name): a phrase scribbles over the old look")
                 _ = play(me, 1.7)
                 check(fx.chud && !fx.busy, "\(name): Chud appears")
-                let drawn = px(play(me, 10))  // tears dried, handwriting gone
+                let drawn = px(play(me, 10, fps: 10))  // tears dried, handwriting gone
                 print("\(name): Chud differs from before by", diff(drawn, calm))
                 check(diff(drawn, calm) > 8, "\(name): Chud is a drawing \(diff(drawn, calm))")
                 check(diff(px(play(palm, 2)), drawn) < 12 && fx.ballLevel == 0, "\(name): Chud has no fireball")
@@ -521,28 +523,67 @@ func selfTest(_ which: String) -> Bool {
                     fx.cast(p)
                     let mid = play(me, 2.2)
                     check(diff(px(mid), drawn) > 20 && minAlpha(mid) == 255 && fx.busy && fx.chud, "\(name): \(p) plays as Chud")
-                    check(diff(px(play(me, seconds - 2)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): \(p) ends cleanly")
+                    check(diff(px(play(me, seconds - 2, fps: 10)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): \(p) ends cleanly")
                 }
                 let press = testHand(openHand, at: CGPoint(x: 1534, y: 330), scale: 0.9, over: me)
                 fx.cast(.billions)
-                let waiting = play(me, 6)
+                let waiting = play(me, 6, fps: 10)
                 check(fx.busy && fx.pressedAt == nil && diff(px(waiting), drawn) > 1, "\(name): the button waits for a hand")
                 _ = play(press, 0.4)
                 check(fx.pressedAt != nil, "\(name): a hand presses the button")
                 let alarm = play(me, 1.5)
                 check(diff(px(alarm), drawn) > 20 && minAlpha(alarm) == 255, "\(name): pressing it sets off the alarm")
-                check(diff(px(play(me, 8.6)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): and then nothing ever happens")
+                check(diff(px(play(me, 8.6, fps: 10)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): and then nothing ever happens")
                 fx.cast(.billions)
                 _ = play(press, 3)
                 check(fx.pressedAt == nil, "\(name): a hand already there does not press it")
-                _ = play(me, 18)
+                _ = play(me, 18, fps: 10)
                 check(!fx.busy && fx.pressedAt == nil, "\(name): an ignored button goes away")
                 fx.handSigns = false
                 fx.cast(.billions)
                 _ = play(me, 2)
                 check(fx.pressedAt != nil, "\(name): without hand signs it presses itself")
-                _ = play(me, 10)
+                _ = play(me, 10, fps: 10)
                 fx.handSigns = true
+                // the teacher
+                fx.cast(.hypergamy)
+                _ = play(me, 1)
+                check(fx.chud && fx.busy, "\(name): the teacher is scribbled in")
+                func colour(_ i: CIImage) -> Int {  // the chart's blue arrows: how much less red than blue that part of the board is
+                    var b = [UInt8](repeating: 0, count: 4)
+                    let r = CGRect(x: 1420, y: 700, width: 60, height: 150)
+                    fx.ci.render(
+                        i.cropped(to: r).applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: r)]),
+                        toBitmap: &b,
+                        rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: rgb)
+                    return Int(b[2]) - Int(b[0])
+                }
+                let lesson = play(me, 14, fps: 10)
+                let lessonPx = px(lesson)
+                let lessonBlue = colour(lesson)
+                check(fx.teacher && !fx.busy && minAlpha(lesson) == 255, "\(name): the teacher appears")
+                check(diff(px(play(room, 2)), lessonPx) < 3, "\(name): the class goes on, and shows nothing of your room, without a face")
+                let low = testHand(pointing, at: CGPoint(x: 1500, y: 420), over: me)
+                _ = play(low, 1)
+                let tip = fx.pointer
+                check(abs(tip.x - 1.33) < 0.08 && abs(tip.y - 0.58) < 0.08, "\(name): the pointer follows a finger \(tip)")
+                fx.cast(.nothing)
+                let other = play(me, 6, fps: 10)
+                check(
+                    fx.page == 1 && !fx.busy && lessonBlue > 25 && abs(colour(other)) < 8,
+                    "\(name): nothing ever happens on the board too \(lessonBlue) \(colour(other))")
+                fx.cast(.hypergamy)
+                _ = play(me, 1)
+                check(fx.page == 0 && fx.teacher && !fx.busy, "\(name): the lesson can be repeated")
+                check(play(palm, 1).extent == full && fx.ballLevel == 0, "\(name): the teacher has no fireball")
+                fx.cast(.becomeKaneki)
+                _ = play(me, 4, fps: 10)
+                check(fx.kaneki && !fx.busy, "\(name): the teacher can become Kaneki")
+                fx.cast(.hypergamy)
+                _ = play(me, 3, fps: 10)
+                fx.cast(.becomeChud)
+                let back = play(me, 13, fps: 10)
+                check(fx.chud && !fx.busy && diff(px(back), drawn) < 1.5, "\(name): the teacher can become Chud again")
                 func pupils(_ i: CIImage) -> [Bool] {  // is there a dark pupil in the left and right eye?
                     [CGPoint(x: 875, y: 604), CGPoint(x: 1043, y: 602)].map { p in
                         var b = [UInt8](repeating: 0, count: 4)
@@ -559,14 +600,14 @@ func selfTest(_ which: String) -> Bool {
                 check(minAlpha(play(room, 1)) == 255, "\(name): Chud works without a face")
                 _ = play(me, 1)
                 fx.cast(.becomeKaneki)
-                _ = play(me, 4)
+                _ = play(me, 4, fps: 10)
                 check(fx.kaneki && !fx.busy, "\(name): Chud can become Kaneki")
                 fx.cast(.becomeChud)
-                _ = play(me, 3)
+                _ = play(me, 3, fps: 10)
                 check(fx.chud && !fx.busy, "\(name): Kaneki can become Chud")
                 _ = play(two, 0.7)
                 check(fx.busy, "\(name): two fingers summon the crows over Chud")
-                check(diff(px(play(me, 5.8)), calm) < 0.6 && fx.look == .itachi && !fx.busy, "\(name): Chud returns to Itachi")
+                check(diff(px(play(me, 5.8, fps: 10)), calm) < 0.6 && fx.look == .itachi && !fx.busy, "\(name): Chud returns to Itachi")
             }
             do {  // the camera's native 420v format must look the same as RGB
                 var p: CVPixelBuffer?
@@ -665,6 +706,8 @@ func selfTest(_ which: String) -> Bool {
             }
             if which == "speed-chud" {
                 run("scribble + nothing", seconds: 11, costume: true, plate: nil, power: .becomeChud, then: .nothing, from: cams) { _ in 9 }
+                run("scribble + teacher", seconds: 9, costume: true, plate: nil, power: .becomeChud, then: .hypergamy, from: cams) { _ in 9
+                }
                 run("scribble + billions", seconds: 9, costume: true, plate: nil, power: .becomeChud, then: .billions, from: cams) { _ in 9
                 }
                 print("\(which): \(passed) passed, \(failed) failed")
@@ -741,7 +784,7 @@ func voiceTest(_ check: (Bool, String) -> Void) async {
         ("Milena", "Ошиете йо!", .countdown), ("Lesya", "Ошіете йо!", .countdown),
         ("Samantha", "Oshiete yo!", .countdown), ("Kyoko", "千引く七！", .countdown),
     ]
-    yes += en.flatMap { [($0, "Nothing ever happens.", .nothing), ($0, "Billions must die!", .billions)] }
+    yes += en.flatMap { [($0, "Nothing ever happens.", .nothing), ($0, "Billions must die!", .billions), ($0, "Hypergamy!", .hypergamy)] }
     let no = [
         ("Daniel", "Nothing happened yesterday, it never works."), ("Samantha", "They spent billions, so it must be good."),
         ("Milena", "Я гуляю в парке с друзьями."), ("Milena", "Скоро летние каникулы и тысяча рублей."),

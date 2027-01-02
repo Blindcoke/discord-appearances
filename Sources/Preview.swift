@@ -605,6 +605,7 @@ func renderGestures(to path: String) -> Bool {
     text("Or just say it", v.minX + 18, v.maxY - 66, 28, .bold)
     for (i, (say, does)) in [
         ("Nothing ever happens", "Chud, then the flat chart"), ("Billions must die", "Chud, then the red button"),
+        ("Hypergamy", "The small teacher"),
         ("Канеки / Я гуль", "Kaneki"), ("1000 минус 7", "Kaneki: red eye close-up"), ("Кагуне", "Kaneki: tentacles"), ("Итачи", "Itachi"),
         ("Amaterasu", "Itachi: black flames"), ("Tsukuyomi", "Itachi: red moon world"), ("Sharingan", "Itachi: eye close-up"),
     ].enumerated() {
@@ -613,4 +614,37 @@ func renderGestures(to path: String) -> Bool {
     }
     save(fx, CIImage(cgImage: c.makeImage()!), path)
     return cards.allSatisfy(\.good)
+}
+
+/// The fourth look: the small teacher, his lesson, the pointer on a real finger, and the other page.
+func renderTeacher(to dir: String) {
+    let fx = Effect()
+    let room = fakeRoom()
+    let me = testPerson(bg: room)
+    let shape = testPerson(bg: nil)
+    var clock = 20.0
+    func play(_ seconds: Double, _ shots: [Double], _ frame: (Double) -> CIImage) -> [CIImage] {
+        var out: [CIImage] = []
+        for n in 0..<Int(seconds * 30) {
+            clock += 1.0 / 30
+            autoreleasepool {
+                let i = fx.render(t: 9, live: frame(Double(n) / 30), mask: shape, plate: nil, clock: clock)
+                if shots.contains(where: { abs($0 * 30 - Double(n)) < 0.5 }) { out.append(freeze(fx, i)) }
+            }
+        }
+        return out
+    }
+    for _ in 0..<12 { fx.tracker.update(me) }
+    _ = play(1, []) { _ in me }
+    fx.cast(.hypergamy)
+    var v = play(14, [1.4, 3.0, 5.0, 8.0, 13.0]) { _ in me }
+    save(fx, v[4], "\(dir)/teacher.png")
+    let finger = testHand(pointing, at: CGPoint(x: 1500, y: 500), over: me)
+    v += play(1, [0.9]) { _ in finger }
+    let tilted = testPerson(turn: 0.5, tilt: 0.25, dx: -250, talk: 1, bg: room)
+    v += play(1, [0.9]) { _ in tilted }
+    fx.cast(.nothing)
+    v += play(6, [2.0, 5.5]) { _ in me }
+    save(fx, grid(v, 3), "\(dir)/teacher-lesson.png")
+    save(fx, v[8], "\(dir)/teacher-nothing.png")
 }

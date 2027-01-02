@@ -107,10 +107,11 @@ enum ChudArt {
         (325, 440), (330, 490), (326, 550), (372, 580), (350, 595), (355, 625), (332, 633), (304, 622),
     ]
 
-    /// Three sheets of four ink layers each, one layer per colour channel:
+    /// Four sheets of four ink layers each, one layer per colour channel:
     /// 0: headphones area, headphones ink, face area, face and hair ink
     /// 1: brows, glasses, nose and wrinkles; eyes; upper lip; lower lip and chin
     /// 2: "I'm a Chud"; captions; the white borders of both
+    /// 3: like 0, with ears instead of headphones
     static func sheets(_ d: MTLDevice, _ blit: MTLBlitCommandEncoder) -> [MTLTexture] {
         let phonesArea = Layer()
         let phones = Layer()
@@ -125,6 +126,19 @@ enum ChudArt {
         faceInk.fill(hair)
         faceInk.pen([(302, 630), (318, 730), (325, 820), (345, 890), (375, 935), (437, 977)])
         faceInk.pen([(872, 620), (870, 740), (850, 830), (810, 930), (740, 988)])
+
+        // the teacher has ears instead of headphones
+        let earArea = Layer()
+        let ears = Layer()
+        for (area, side) in [
+            ([(330, 560), (262, 500), (236, 560), (262, 660), (330, 720)], [(330, 560), (262, 500), (236, 560), (262, 660), (330, 720)]),
+            ([(850, 560), (922, 500), (946, 560), (920, 660), (850, 720)], [(850, 560), (922, 500), (946, 560), (920, 660), (850, 720)]),
+        ] as [([P], [P])] {
+            earArea.fill(area, grow: 6)
+            ears.pen(side, 7)
+        }
+        ears.pen([(300, 560), (268, 548), (274, 610), (296, 640)], 5)
+        ears.pen([(882, 560), (914, 548), (908, 610), (886, 640)], 5)
 
         let features = Layer()
         features.fill([(388, 520), (440, 525), (500, 548), (555, 580), (550, 598), (490, 575), (430, 565), (398, 565)])
@@ -188,6 +202,7 @@ enum ChudArt {
         }
         return [
             [phonesArea, phones, faceArea, faceInk], [features, eyes, upper, lower], [note, captions, noteArea, captionArea],
+            [earArea, ears, faceArea, faceInk],
         ].map { pack($0, d, blit) }
     }
 
@@ -213,7 +228,7 @@ enum ChudArt {
 let chudShaderSource = """
 
     // ---------- Chud ----------
-    // chud: worn, mouth open (sheet units), tears, handwriting | chudPlay: seconds since the change began, becoming Chud, "nothing" clock, "billions" clock (-1 if not) | button: seconds since it was pressed (-1 if not), how far down, sinking away, the bonk
+    // chud: worn (2: with bold lines), mouth open (sheet units), tears, handwriting | chudPlay: seconds since the change began, becoming Chud, "nothing" clock, "billions" clock (-1 if not) | button: seconds since it was pressed (-1 if not), how far down, sinking away, the bonk
     constexpr sampler penS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     constant float3 INK=float3(.16,.16,.165), PAPER=float3(.965,.963,.95);
     float4 sheet(texture2d<float> t, float2 P, float lod){ if(any(P<2.)||any(P>1198.)) return 0; return t.sample(penS,float2(P.x,1200.-P.y)/1200.,level(lod)); }
@@ -242,7 +257,8 @@ let chudShaderSource = """
       float boil=floor(T*6.); float2 P=float2(600+q.x*240.,628-q.y*240.);
       P+=(float2(vnoise(P*.022+boil*7.3),vnoise(P*.022+boil*3.1+40.))-.5)*5.;
       P=float2(600,900)+(P-float2(600,900))*float2(1-.13*u.button.w,1+.24*u.button.w);   // squashed by a falling bomb
-      float lod=max(0.,log2(240./(S*1080.)));
+      float bold=step(1.5,u.chud.x), gain=1+1.5*bold;   // small heads need thicker lines
+      float lod=max(0.,log2(240./(S*1080.)))+bold;
       float squeeze=1/max(.72,sqrt(1-yaw*yaw)); float2 Q=float2(600+(P.x-600)*squeeze,P.y);
       float4 ph=sheet(A,float2(P.x+yaw*70.,P.y-pitch*40.),lod);
       float open=u.chud.y, arch=saturate(1-pow((Q.x-yaw*95.*squeeze-597.)/112.,2.));
@@ -262,8 +278,8 @@ let chudShaderSource = """
       float drop=open*mix(arch,.8,smoothstep(925.,990.,N.y)); float upper=sheet(B,N,lod).b, lower=sheet(B,N-float2(0,drop),lod).a;
       float seam=912.+max(0.,N.x-600.)*.07; float gape=open>4.?smoothstep(-1.5,1.5,N.y-seam)*smoothstep(1.5,-1.5,N.y-seam-open*arch)*smoothstep(0.,.06,arch):0.;
       float teeth=gape*smoothstep(1.5,-1.5,N.y-seam-min(open*arch*.35,22.))*step(18.,open);
-      c=mix(c,mix(PAPER,ink,saturate(ph.g/max(ph.r,.01))),ph.r*K);
-      c=mix(c,mix(PAPER,ink,saturate(fa.a/max(fa.b,.01))),fa.b*K);
+      c=mix(c,mix(PAPER,ink,saturate(ph.g*gain/max(ph.r,.01))),ph.r*K);
+      c=mix(c,mix(PAPER,ink,saturate(fa.a*gain/max(fa.b,.01))),fa.b*K);
       float mine=fa.b*K;
       // tears run from under the glasses
       if(u.chud.z>.001){ for(int i=0;i<2;i++){ float x0=i==0?455.:738., y=N.y-(i==0?676.:694.), len=285.*u.chud.z; float x=N.x-x0-7.*sin(y*.035-T*4.+i);
@@ -273,7 +289,7 @@ let chudShaderSource = """
           float drop_=smoothstep(1.5,-1.5,dr)*(1-fall)*u.chud.z; rim=max(rim,smoothstep(4.,1.5,abs(dr))*(1-fall)*u.chud.z);
           c=mix(c,float3(.62,.84,.98),max(in_,drop_)*K); c=mix(c,float3(.16,.42,.80),rim*K*.9); } }
       c=mix(c,ink,gape*mine); c=mix(c,PAPER,teeth*mine*.95);
-      c=mix(c,ink,max(max(features,eyes),max(upper,lower))*mine);
+      c=mix(c,ink,max(max(saturate(features*gain),eyes),saturate(max(upper,lower)*gain))*mine);
 
       // "I'm a Chud", written letter by letter from the top
       float2 W=float2(P.x+35.,P.y); float4 wr=sheet(C,W,lod); float written=smoothstep(0.,40.,min(u.chud.w,1.)*1000.-W.y)*saturate(2.-u.chud.w)*K;

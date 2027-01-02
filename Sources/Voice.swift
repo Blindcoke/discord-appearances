@@ -3,7 +3,7 @@ import Speech
 
 /// The words that can be spoken, and how to find them in a transcript.
 enum Spell: CaseIterable {
-    case amaterasu, tsukuyomi, sharingan, itachi, kaneki, kagune, countdown, nothing, billions
+    case amaterasu, tsukuyomi, sharingan, itachi, kaneki, kagune, countdown, nothing, billions, hypergamy
     var power: Effect.Power {
         switch self {
         case .amaterasu: .blackFlames
@@ -15,6 +15,7 @@ enum Spell: CaseIterable {
         case .countdown: .kakugan
         case .nothing: .nothing
         case .billions: .billions
+        case .hypergamy: .hypergamy
         }
     }
     static let hints = [
@@ -23,7 +24,7 @@ enum Spell: CaseIterable {
         "Kaneki", "カネキ", "金木", "Я гуль", "Токийский гуль", "Канеки", "Канеки Кен",
         "Kagune", "カグネ", "赫子", "Кагуне", "Кагунэ", "Ринкаку",
         "Oshiete yo", "教えてよ", "千引く七", "1000 минус 7", "тысяча минус семь", "Ошиете йо",
-        "nothing ever happens", "billions must die",
+        "nothing ever happens", "billions must die", "hypergamy",
     ]
 
     /// English recognition writes the word many ways ("I'm a terrasu", "Emmaaterasu"), so match its sounds.
@@ -60,6 +61,11 @@ enum Spell: CaseIterable {
         }
         if ["nothing ever happens", "nothing ever happen", "nothing never happens"].contains(where: words.contains) {
             out.append(.nothing)
+        }
+        if ["hypergam", "hyper gam", "hypergami", "hyper gummy"].contains(where: words.contains), !words.contains("hyper gaming"),
+            !words.contains("hyper game")
+        {
+            out.append(.hypergamy)
         }
         if ["billion must die", "billions must die", "billions must dye", "billions most die"].contains(where: words.contains) {
             out.append(.billions)

@@ -58,6 +58,20 @@ The Itachi powers are off while Kaneki is here.
 
 The other looks' powers, and the fireball, are off while Chud is here.
 
+## Fourth look: the teacher
+
+![The teacher](docs/teacher.png)
+
+Say **"Hypergamy"** (macOS 26 or later), or pick **Explain Hypergamy** in the menu. You become a small Chud standing at a whiteboard, and the chart draws itself. Your room is not shown. His face copies yours, and he leans when you move.
+
+| Do this as the teacher | What happens |
+|---|---|
+| **Raise a hand** and point | His pointer follows your index finger. With your hands down he points by himself |
+| Say **"Nothing ever happens"** | The board says so too |
+| Say **"Hypergamy"** again | The lesson starts over |
+| **Cry** (two fists on your eyes), or say **"Billions must die"** | You become Chud |
+| **Two fingers up, together**, or the **knuckle crack** | You become Itachi or Kaneki |
+
 A macOS menu bar app. It passes your webcam through the effect and into the OBS Virtual Camera, which Discord uses as its camera. All processing is local.
 
 ## Setup (macOS 14+, Apple silicon, Xcode)
@@ -108,6 +122,7 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
     "$B" --kaneki DIR        # the second look (Ken Kaneki)
     "$B" --selftest speed-kaneki  # frame time of the second look
     "$B" --chud DIR          # the third look (Chud)
+    "$B" --teacher DIR       # the fourth look (the teacher)
     "$B" --gestures FILE.png # the gesture guide; fails if a drawn gesture is not recognised
     "$B" --selftest speed-chud    # frame time of the third look
     "$B" --status            # is the virtual camera installed?
