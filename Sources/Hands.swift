@@ -204,6 +204,7 @@ struct SignReader {
 
 final class HandTracker {
     private(set) var hands: [Hand] = []
+    private(set) var points: [SIMD2<Float>] = []  // every point of every hand, even of hands too cut off to read
     private(set) var found = 0  // hands the tracker reported, including ones with too few points to use
     private let seq = VNSequenceRequestHandler()
     private let req: VNDetectHumanHandPoseRequest = {
@@ -211,14 +212,18 @@ final class HandTracker {
         r.maximumHandCount = 2
         return r
     }()
-    func reset() { hands = [] }
+    func reset() {
+        hands = []
+        points = []
+    }
     func update(_ frame: CIImage) {
         try? seq.perform([req], on: frame)
         found = req.results?.count ?? 0
-        hands = (req.results ?? []).compactMap { o in
-            guard let p = try? o.recognizedPoints(.all) else { return nil }
-            return Hand(
-                p.filter { $0.value.confidence > 0.2 }.mapValues { SIMD2(Float($0.x) * Float(W) / Float(H), Float($0.y)) })
+        let all = (req.results ?? []).compactMap { o in
+            try? o.recognizedPoints(.all).filter { $0.value.confidence > 0.2 }
+                .mapValues { SIMD2(Float($0.x) * Float(W) / Float(H), Float($0.y)) }
         }
+        hands = all.compactMap { Hand($0) }
+        points = all.flatMap(\.values)
     }
 }

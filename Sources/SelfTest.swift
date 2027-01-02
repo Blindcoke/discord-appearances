@@ -520,12 +520,32 @@ func selfTest(_ which: String) -> Bool {
                     _ = play(me, 0.1)
                     check(!fx.busy && fx.chud, "\(name): Chud has no \(p)")
                 }
-                for (p, seconds) in [(Effect.Power.nothing, 9.0), (.billions, 6.0), (.becomeChud, 9.0)] {
+                for (p, seconds) in [(Effect.Power.nothing, 9.0), (.becomeChud, 9.0)] {
                     fx.cast(p)
                     let mid = play(me, 2.2)
                     check(diff(px(mid), drawn) > 20 && minAlpha(mid) == 255 && fx.busy && fx.chud, "\(name): \(p) plays as Chud")
                     check(diff(px(play(me, seconds - 2)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): \(p) ends cleanly")
                 }
+                let press = testHand(openHand, at: CGPoint(x: 1534, y: 330), scale: 0.9, over: me)
+                fx.cast(.billions)
+                let waiting = play(me, 6)
+                check(fx.busy && fx.pressedAt == nil && diff(px(waiting), drawn) > 1, "\(name): the button waits for a hand")
+                _ = play(press, 0.4)
+                check(fx.pressedAt != nil, "\(name): a hand presses the button")
+                let alarm = play(me, 1.5)
+                check(diff(px(alarm), drawn) > 20 && minAlpha(alarm) == 255, "\(name): pressing it sets off the alarm")
+                check(diff(px(play(me, 8.6)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): and then nothing ever happens")
+                fx.cast(.billions)
+                _ = play(press, 3)
+                check(fx.pressedAt == nil, "\(name): a hand already there does not press it")
+                _ = play(me, 18)
+                check(!fx.busy && fx.pressedAt == nil, "\(name): an ignored button goes away")
+                fx.handSigns = false
+                fx.cast(.billions)
+                _ = play(me, 2)
+                check(fx.pressedAt != nil, "\(name): without hand signs it presses itself")
+                _ = play(me, 10)
+                fx.handSigns = true
                 func pupils(_ i: CIImage) -> [Bool] {  // is there a dark pupil in the left and right eye?
                     [CGPoint(x: 875, y: 604), CGPoint(x: 1043, y: 602)].map { p in
                         var b = [UInt8](repeating: 0, count: 4)

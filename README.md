@@ -52,7 +52,7 @@ The Itachi powers are off while Kaneki is here.
 | Do this as Chud | What happens |
 |---|---|
 | Say **"Nothing ever happens"**, or **cry** again | Your room becomes a notebook page with a perfectly flat chart for 9 seconds |
-| Say **"Billions must die"** | A big red button is pressed and everything turns red for 6 seconds |
+| Say **"Billions must die"** | A big red button pops up and waits 20 seconds for you to **press it with your hand**. Then: red alert, a falling bomb, and... nothing ever happens |
 | Hold **two fingers up, together**, or say **"Итачи"** | Crows return you to Itachi |
 | **Knuckle-crack gesture**, or say **"Канеки"** | You become Kaneki |
 

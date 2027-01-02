@@ -419,9 +419,12 @@ func renderChud(to dir: String) {
     save(fx, grid(n, 3), "\(dir)/chud-nothings.png")
     save(fx, n[4], "\(dir)/chud-nothing.png")
     fx.cast(.billions)
-    let b = play(6.2, [0.4, 1.0, 1.3, 1.8, 3.5, 5.6]) { _ in me }
+    let press = testHand(openHand, at: CGPoint(x: 1534, y: 330), scale: 0.9, over: me)
+    let wait = play(3, [2.5]) { _ in me }
+    let b = wait + play(10.4, [0.17, 0.5, 1.8, 3.0, 3.42, 3.8, 5.9, 9.0]) { $0 < 0.4 ? press : me }
+    print("a hand pressed the button:", fx.pressedAt != nil, "over:", !fx.busy)
     save(fx, grid(b, 3), "\(dir)/chud-buttons.png")
-    save(fx, b[4], "\(dir)/chud-billions.png")
+    save(fx, b[3], "\(dir)/chud-billions.png")
     var poses: [CIImage] = []
     for (turn, tilt, blink, talk, size) in [
         (-0.6, 0.0, 0.0, 0.0, 1.0), (0.6, 0, 0, 0, 1), (0, 0.25, 0, 0.5, 1), (0, 0, 0.95, 0, 1), (0, 0, 0.4, 1, 1), (0.2, -0.1, 0, 0, 1.3),
