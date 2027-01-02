@@ -335,7 +335,7 @@ final class Engine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
     func watchHands(_ on: Bool) { queue.async { self.fx.handSigns = on } }
     func cast(_ p: Effect.Power) { queue.async { self.fx.cast(p) } }
-    var isKaneki: Bool { queue.sync { fx.kaneki } }
+    var current: Effect.Look { queue.sync { fx.look } }
     func wear(_ on: Bool) { queue.async { self.fx.costume = on } }
     func switchCamera() {
         queue.async {
@@ -387,16 +387,24 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.representedObject = obj
         }
         add("Replay Entrance", #selector(replay))
-        if engine.isKaneki {
+        switch engine.current {
+        case .kaneki:
             add("Unleash Kagune", #selector(kagune))
             add("1000 Minus 7", #selector(kakugan))
+            add("Become Chud", #selector(becomeChud))
             add("Return to Itachi", #selector(becomeItachi))
-        } else {
+        case .chud:
+            add("Nothing Ever Happens", #selector(nothing))
+            add("Billions Must Die", #selector(billions))
+            add("Become Kaneki", #selector(becomeKaneki))
+            add("Return to Itachi", #selector(becomeItachi))
+        case .itachi:
             add("Scatter into Crows", #selector(crows))
             add("Amaterasu", #selector(flames))
             add("Tsukuyomi", #selector(redMoon))
             add("Sharingan", #selector(eyes))
             add("Become Kaneki", #selector(becomeKaneki))
+            add("Become Chud", #selector(becomeChud))
         }
         m.addItem(.separator())
         add("Hand Signs", #selector(toggleSigns), on: signs)
@@ -423,6 +431,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func kagune() { engine.cast(.kagune) }
     @objc func kakugan() { engine.cast(.kakugan) }
     @objc func becomeKaneki() { engine.cast(.becomeKaneki) }
+    @objc func becomeChud() { engine.cast(.becomeChud) }
+    @objc func nothing() { engine.cast(.nothing) }
+    @objc func billions() { engine.cast(.billions) }
     @objc func becomeItachi() { engine.cast(.becomeItachi) }
     @objc func flames() { engine.cast(.blackFlames) }
     @objc func redMoon() { engine.cast(.redMoon) }
