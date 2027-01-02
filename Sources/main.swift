@@ -18,6 +18,11 @@ if let i = args.firstIndex(of: "--kaneki"), i + 1 < args.count {
     renderKaneki(to: args[i + 1])
     exit(0)
 }
+if let i = args.firstIndex(of: "--chud"), i + 1 < args.count {
+    renderChud(to: args[i + 1])
+    exit(0)
+}
+if let i = args.firstIndex(of: "--gestures"), i + 1 < args.count { exit(renderGestures(to: args[i + 1]) ? 0 : 1) }
 if let i = args.firstIndex(of: "--selftest") { exit(selfTest(i + 1 < args.count ? args[i + 1] : "all") ? 0 : 1) }
 if args.contains("--status") {
     if let d = obsDevice() {

@@ -31,8 +31,10 @@ func fakePerson(_ body: CGColor, _ head: CGColor, bg: CIImage?) -> CIImage {
     return bg.map { i.composited(over: $0) } ?? i
 }
 
-/// A shaded, drawn face good enough for Apple's face tracker. turn: -1...1, blink: 0...1
-func testPerson(turn: Double = 0, tilt: Double = 0, dx: Double = 0, blink: Double = 0, size: Double = 1, bg: CIImage?) -> CIImage {
+/// A shaded, drawn face good enough for Apple's face tracker. turn: -1...1, blink: 0...1, talk: 0...1
+func testPerson(
+    turn: Double = 0, tilt: Double = 0, dx: Double = 0, blink: Double = 0, talk: Double = 0, size: Double = 1, bg: CIImage?
+) -> CIImage {
     let c = CGContext(
         data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: rgb,
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -152,11 +154,15 @@ func testPerson(turn: Double = 0, tilt: Double = 0, dx: Double = 0, blink: Doubl
     c.move(to: CGPoint(x: mx - 52, y: my))
     c.addQuadCurve(to: CGPoint(x: mx + 52, y: my), control: CGPoint(x: mx, y: my - 5))
     c.strokePath()
+    if talk > 0 { oval(mx, my - 2, 74, 52 * talk, col(0.16, 0.05, 0.05)) }
     soft(mx, -178, 80, 22, (0.6, 0.38, 0.3, 0.5))
     return CIImage(cgImage: c.makeImage()!).composited(over: bg!)
 }
 /// A drawn hand good enough for Apple's hand tracker. fingers: thumb to little, true when raised.
-func testHand(_ fingers: [Bool], at o: CGPoint, scale k: Double = 1.2, together: Bool = false, over bg: CIImage) -> CIImage {
+/// crack: the thumb presses the bent index finger, whatever `fingers` says about those two.
+func testHand(
+    _ fingers: [Bool], at o: CGPoint, scale k: Double = 1.2, together: Bool = false, crack: Bool = false, over bg: CIImage
+) -> CIImage {
     let c = CGContext(
         data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: rgb,
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
@@ -191,12 +197,27 @@ func testHand(_ fingers: [Bool], at o: CGPoint, scale k: Double = 1.2, together:
     c.setStrokeColor(line)
     c.setLineWidth(2)
     c.strokePath()
-    for (i, b) in base.enumerated() where !fingers[i + 1] { stroke([(b.0, b.1), (b.0, b.1 + 16), (b.0 * 0.9, b.1 - 40)], 28) }
-    stroke(fingers[0] ? [(-48, -60), (-98, -8), (-128, 44)] : [(-52, -60), (-56, -10), (6, 8)], 32)
+    for (i, b) in base.enumerated() where !fingers[i + 1] && !(crack && i == 0) {
+        stroke([(b.0, b.1), (b.0, b.1 + 16), (b.0 * 0.9, b.1 - 40)], 28)
+    }
+    if crack { stroke([(-50, 44), (-66, 112), (-104, 92)], 27) }
+    stroke(
+        crack
+            ? [(-48, -60), (-100, -4), (-106, 62)] : fingers[0] ? [(-48, -60), (-98, -8), (-128, 44)] : [(-52, -60), (-56, -10), (6, 8)], 32
+    )
     return CIImage(cgImage: c.makeImage()!).composited(over: bg)
+}
+/// A fist on each eye, rubbing.
+func cryingPerson(_ t: Double, over bg: CIImage, scale k: Double = 0.8, drop: Double = 0) -> CIImage {
+    let fist = [false, false, false, false, false]
+    let (x, y) = (8 * sin(t * 14), 5 * cos(t * 14))
+    return testHand(
+        fist, at: CGPoint(x: 1050 + x, y: 560 - drop + y), scale: k,
+        over: testHand(fist, at: CGPoint(x: 870 - x, y: 560 - drop + y), scale: k, over: bg))
 }
 let openHand = [true, true, true, true, true]
 let twoFingers = [false, true, true, false, false]
+let pointing = [false, true, false, false, false]
 let threeFingers = [false, true, true, true, false]
 
 func save(_ fx: Effect, _ i: CIImage, _ path: String) {
@@ -360,4 +381,232 @@ func renderKaneki(to dir: String) {
         poses.append(freeze(fx, fx.render(t: 9, live: l, mask: m, plate: nil, clock: clock + 5)))
     }
     save(fx, grid(poses, 3), "\(dir)/kaneki-poses.png")
+}
+
+/// The third look: Chud, his entrance and his two phrases. The tracker does not see drawn fists, so the change is started directly.
+func renderChud(to dir: String) {
+    let fx = Effect()
+    let room = fakeRoom()
+    let me = testPerson(bg: room)
+    let shape = testPerson(bg: nil)
+    var clock = 20.0
+    func play(_ seconds: Double, _ shots: [Double], _ frame: (Double) -> CIImage) -> [CIImage] {
+        var out: [CIImage] = []
+        for n in 0..<Int(seconds * 30) {
+            clock += 1.0 / 30
+            autoreleasepool {
+                let i = fx.render(t: 9, live: frame(Double(n) / 30), mask: shape, plate: nil, clock: clock)
+                if shots.contains(where: { abs($0 * 30 - Double(n)) < 0.5 }) { out.append(freeze(fx, i)) }
+            }
+        }
+        return out
+    }
+    func crying(_ t: Double) -> CIImage { cryingPerson(t, over: me) }
+    for _ in 0..<12 { fx.tracker.update(me) }
+    _ = play(1, []) { _ in me }
+    let w = play(1.2, [0.1, 0.5]) { crying($0) }
+    save(fx, grid(w, 2), "\(dir)/chud-crying.png")
+    if !fx.busy { fx.cast(.becomeChud) }
+    let v = play(4.5, [0.03, 0.3, 0.6, 0.9, 1.2, 1.5, 2.0, 3.0, 4.2]) { _ in me }
+    save(fx, grid(v, 3), "\(dir)/chud-entrance.png")
+    save(fx, v[8], "\(dir)/chud.png")
+    saveHead(fx, v[8], "\(dir)/chud-head.png")
+    save(fx, play(1, [0.8]) { _ in crying(0.6) }[0], "\(dir)/chud-hand.png")
+    _ = play(10, []) { _ in me }
+    fx.cast(.nothing)
+    let n = play(9.2, [0.5, 0.9, 1.6, 3.0, 5.5, 8.3]) { _ in me }
+    save(fx, grid(n, 3), "\(dir)/chud-nothings.png")
+    save(fx, n[4], "\(dir)/chud-nothing.png")
+    fx.cast(.billions)
+    let b = play(6.2, [0.4, 1.0, 1.3, 1.8, 3.5, 5.6]) { _ in me }
+    save(fx, grid(b, 3), "\(dir)/chud-buttons.png")
+    save(fx, b[4], "\(dir)/chud-billions.png")
+    var poses: [CIImage] = []
+    for (turn, tilt, blink, talk, size) in [
+        (-0.6, 0.0, 0.0, 0.0, 1.0), (0.6, 0, 0, 0, 1), (0, 0.25, 0, 0.5, 1), (0, 0, 0.95, 0, 1), (0, 0, 0, 1, 1), (0.2, -0.1, 0, 0, 1.3),
+    ] {
+        let l = testPerson(turn: turn, tilt: tilt, blink: blink, talk: talk, size: size, bg: room)
+        let k = testPerson(turn: turn, tilt: tilt, blink: blink, size: size, bg: nil)
+        fx.tracker.reset()
+        if blink > 0 { for _ in 0..<12 { fx.tracker.update(me) } }
+        for _ in 0..<12 { fx.tracker.update(l) }
+        print("talk", talk, "mouth", fx.tracker.face.mouth)
+        for _ in 0..<2 { _ = fx.render(t: 9, live: l, mask: k, plate: nil, clock: clock) }
+        poses.append(freeze(fx, fx.render(t: 9, live: l, mask: k, plate: nil, clock: clock)))
+    }
+    save(fx, grid(poses, 3), "\(dir)/chud-poses.png")
+}
+
+/// One picture that explains every gesture. Each drawn hand goes through the real trackers, and the right-hand picture is what then happened.
+func renderGestures(to path: String) -> Bool {
+    let fx = Effect()
+    let me = testPerson(bg: fakeRoom())
+    let shape = testPerson(bg: nil)
+    var clock = 20.0
+    func play(_ seconds: Double, _ frame: (Double) -> CIImage) -> CIImage {
+        var o = me
+        for n in 0..<Int(seconds * 30) {
+            clock += 1.0 / 30
+            autoreleasepool { o = fx.render(t: 9, live: frame(Double(n) / 30), mask: shape, plate: nil, clock: clock) }
+        }
+        return freeze(fx, o)
+    }
+    func crying(_ t: Double) -> CIImage { cryingPerson(t, over: me) }
+    let side = CGPoint(x: 1290, y: 400)
+    let seal = testHand(twoFingers, at: CGPoint(x: 1230, y: 400), together: true, over: me)
+    let crack = testHand([false, false, true, true, true], at: side, crack: true, over: me)
+    let palm = testHand(openHand, at: side, over: me)
+    let three = testHand(threeFingers, at: side, over: me)
+    let fist = testHand([false, false, false, false, false], at: side, over: me)
+    let flat = [false, true, true, true, true]
+    let both = testHand(
+        flat, at: CGPoint(x: 1075, y: 340), scale: 0.85, over: testHand(flat, at: CGPoint(x: 845, y: 340), scale: 0.85, over: me))
+
+    struct Card {
+        let who: String, title: String, how: [String], result: String, seen: CIImage, after: CIImage, hands: [Hand], good: Bool
+    }
+    var cards: [Card] = []
+    /// Holds the gesture for a while, checks what the app made of it, then lets `later` seconds pass.
+    func card(
+        _ who: String, _ title: String, _ how: [String], _ result: String, as look: Effect.Look, hold: Double = 0.8, later: Double,
+        keep: Bool = false, force: Effect.Power? = nil, expect: () -> Bool, _ hand: (Double) -> CIImage
+    ) {
+        fx.reset()
+        fx.tracker.reset()
+        for _ in 0..<12 { fx.tracker.update(me) }
+        _ = play(0.5) { _ in me }
+        if look != .itachi {
+            fx.cast(look == .chud ? .becomeChud : .becomeKaneki)
+            _ = play(look == .chud ? 11 : 4) { _ in me }
+        }
+        let still = freeze(fx, hand(0.5))
+        let tracker = HandTracker()
+        tracker.update(still)
+        if let force { fx.cast(force) }  // for hands the tracker cannot see when they are drawn
+        _ = play(hold, hand)
+        let good = expect()
+        print(good ? "ok  " : "FAIL", title, "| poses", tracker.hands.map(\.pose), "| busy", fx.busy, "ball", fx.ballLevel)
+        let after = play(later) { keep ? hand($0) : me }
+        cards.append(
+            Card(
+                who: who, title: title, how: how, result: result, seen: still, after: after, hands: tracker.hands, good: good)
+        )
+    }
+    let quiet = { !fx.busy && fx.ballLevel == 0 && fx.look == .itachi }
+    card(
+        "ANY LOOK", "Cry: two fists on your eyes", ["A fist on each eye, both at once.", "Rub them like a crying baby"], "You become Chud",
+        as: .itachi,
+        hold: 1, later: 4, force: .becomeChud, expect: { fx.busy }, crying)
+    card(
+        "ANY LOOK", "Knuckle crack", ["Thumb presses the bent index finger,", "other fingers open. Not on your face"], "You become Kaneki",
+        as: .itachi, later: 4, expect: { fx.busy }
+    ) { _ in crack }
+    card(
+        "ANY LOOK", "Two fingers together", ["Index and middle up, touching,", "near your face. Hold half a second"],
+        "Crows, then you are Itachi", as: .itachi, later: 0.55, expect: { fx.busy }
+    ) { _ in seal }
+    card(
+        "AS ITACHI", "Open palm", ["All fingers spread, facing the camera.", "Hold it still"], "A fireball in your hand", as: .itachi,
+        hold: 1,
+        later: 1.5, keep: true, expect: { fx.ballLevel > 0 }
+    ) { _ in palm }
+    card(
+        "AS KANEKI", "Open palm", ["The same open hand"], "A crimson claw over your hand", as: .kaneki, hold: 1, later: 1.5, keep: true,
+        expect: { fx.ballLevel > 0 }
+    ) { _ in palm }
+    card(
+        "AS KANEKI", "Three fingers up", ["Index, middle and ring up,", "thumb and little finger folded"], "Kagune tentacles", as: .kaneki,
+        later: 3, expect: { fx.busy }
+    ) { _ in three }
+    card(
+        "AS CHUD", "Cry again", ["The same two fists"], "Nothing ever happens", as: .chud, hold: 1, later: 5, force: .becomeChud,
+        expect: { fx.busy }, crying)
+    card(
+        "NOT A GESTURE", "Both hands on your face", ["Open hands, or leaning on them.", "Only two fists on the eyes count"],
+        "Nothing changes",
+        as: .itachi, hold: 1.5, later: 0.1, keep: true, expect: quiet
+    ) { _ in both }
+    card(
+        "NOT A GESTURE", "Fist", ["Also pointing, waving", "or a peace sign with a gap"], "Nothing changes", as: .itachi, hold: 1.5,
+        later: 0.1,
+        keep: true, expect: quiet
+    ) { _ in fist }
+
+    // the sheet
+    let (cw, ch, gap, top) = (900.0, 392.0, 24.0, 130.0)
+    let rows = (cards.count + 2) / 2  // the spoken words take the last place
+    let size = CGSize(width: cw * 2 + gap * 3, height: top + Double(rows) * (ch + gap))
+    let c = CGContext(
+        data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: rgb,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+    func text(_ s: String, _ x: Double, _ y: Double, _ pt: CGFloat, _ weight: NSFont.Weight = .regular, _ col: NSColor = .black) {
+        (s as NSString).draw(
+            at: CGPoint(x: x, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: pt, weight: weight), .foregroundColor: col])
+    }
+    let grey = NSColor(white: 0.38, alpha: 1)
+    c.setFillColor(gray: 0.93, alpha: 1)
+    c.fill(CGRect(origin: .zero, size: size))
+    text("Gestures", gap, size.height - 66, 44, .bold)
+    text(
+        "Left: a drawn hand, with the finger points the app finds (it misses drawn fists). Right: what you get.", gap, size.height - 108,
+        24, .regular,
+        grey)
+    func place(_ k: Int) -> CGRect {
+        CGRect(
+            x: gap + Double(k % 2) * (cw + gap), y: size.height - top - Double(k / 2) * (ch + gap) - ch, width: cw, height: ch)
+    }
+    func panel(_ r: CGRect) {
+        c.setFillColor(gray: 1, alpha: 1)
+        c.addPath(CGPath(roundedRect: r, cornerWidth: 14, cornerHeight: 14, transform: nil))
+        c.fillPath()
+    }
+    let crop = CGRect(x: 620, y: 220, width: 960, height: 540)
+    for (k, d) in cards.enumerated() {
+        let r = place(k)
+        panel(r)
+        let no = d.who == "NOT A GESTURE"
+        text(d.who, r.minX + 18, r.maxY - 32, 16, .bold, no ? .systemGray : NSColor(red: 0.75, green: 0.08, blue: 0.08, alpha: 1))
+        text(d.title, r.minX + 18, r.maxY - 66, 28, .bold)
+        for (i, l) in d.how.enumerated() { text(l, r.minX + 18, r.minY + 34 - Double(i) * 24, 18, .regular, grey) }
+        text(d.result, r.minX + 462, r.minY + 30, 22, .semibold)
+        let a = CGRect(x: r.minX + 18, y: r.minY + 68, width: 426, height: 240)
+        let b = a.offsetBy(dx: 438, dy: 0)
+        c.draw(fx.ci.createCGImage(d.seen, from: crop, format: .RGBA8, colorSpace: rgb)!, in: a)
+        c.draw(fx.ci.createCGImage(d.after, from: full, format: .RGBA8, colorSpace: rgb)!, in: b)
+        c.saveGState()
+        c.clip(to: a)
+        func at(_ p: SIMD2<Float>) -> CGPoint {  // frame heights to the cropped picture
+            let s = a.width / crop.width
+            return CGPoint(x: a.minX + (Double(p.x) * Double(H) - crop.minX) * s, y: a.minY + (Double(p.y) * Double(H) - crop.minY) * s)
+        }
+        for h in d.hands {
+            c.setStrokeColor(CGColor(red: 0, green: 0.45, blue: 1, alpha: 1))
+            c.setLineWidth(2.5)
+            for f in Hand.chains {
+                let p = f.compactMap { h.joints[$0].map(at) }
+                if p.count > 1 {
+                    c.addLines(between: p)
+                    c.strokePath()
+                }
+            }
+            c.setFillColor(CGColor(red: 1, green: 0.85, blue: 0, alpha: 1))
+            for p in h.joints.values.map(at) { c.fillEllipse(in: CGRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7)) }
+        }
+        c.restoreGState()
+    }
+    let v = place(cards.count)
+    panel(v)
+    text("NO HANDS NEEDED", v.minX + 18, v.maxY - 32, 16, .bold, NSColor(red: 0.75, green: 0.08, blue: 0.08, alpha: 1))
+    text("Or just say it", v.minX + 18, v.maxY - 66, 28, .bold)
+    for (i, (say, does)) in [
+        ("Nothing ever happens", "Chud, then the flat chart"), ("Billions must die", "Chud, then the red button"),
+        ("Канеки / Я гуль", "Kaneki"), ("1000 минус 7", "Kaneki: red eye close-up"), ("Кагуне", "Kaneki: tentacles"), ("Итачи", "Itachi"),
+        ("Amaterasu", "Itachi: black flames"), ("Tsukuyomi", "Itachi: red moon world"), ("Sharingan", "Itachi: eye close-up"),
+    ].enumerated() {
+        text(say, v.minX + 18, v.maxY - 108 - Double(i) * 31, 20, .semibold)
+        text(does, v.minX + 400, v.maxY - 108 - Double(i) * 31, 20, .regular, grey)
+    }
+    save(fx, CIImage(cgImage: c.makeImage()!), path)
+    return cards.allSatisfy(\.good)
 }
