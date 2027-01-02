@@ -3,7 +3,7 @@ import Speech
 
 /// The words that can be spoken, and how to find them in a transcript.
 enum Spell: CaseIterable {
-    case amaterasu, tsukuyomi, sharingan, itachi, kaneki, kagune, countdown
+    case amaterasu, tsukuyomi, sharingan, itachi, kaneki, kagune, countdown, nothing, billions
     var power: Effect.Power {
         switch self {
         case .amaterasu: .blackFlames
@@ -13,6 +13,8 @@ enum Spell: CaseIterable {
         case .kaneki: .becomeKaneki
         case .kagune: .kagune
         case .countdown: .kakugan
+        case .nothing: .nothing
+        case .billions: .billions
         }
     }
     static let hints = [
@@ -21,6 +23,7 @@ enum Spell: CaseIterable {
         "Kaneki", "カネキ", "金木", "Я гуль", "Токийский гуль", "Канеки", "Канеки Кен",
         "Kagune", "カグネ", "赫子", "Кагуне", "Кагунэ", "Ринкаку",
         "Oshiete yo", "教えてよ", "千引く七", "1000 минус 7", "тысяча минус семь", "Ошиете йо",
+        "nothing ever happens", "billions must die", "ничего никогда не происходит", "миллиарды должны умереть",
     ]
 
     /// English recognition writes the word many ways ("I'm a terrasu", "Emmaaterasu"), so match its sounds.
@@ -55,6 +58,12 @@ enum Spell: CaseIterable {
         {
             out.append(.countdown)
         }
+        if ["nothing ever happens", "nothing ever happen", "nothing never happens"].contains(where: words.contains) {
+            out.append(.nothing)
+        }
+        if ["billion must die", "billions must die", "billions must dye", "billions most die"].contains(where: words.contains) {
+            out.append(.billions)
+        }
         return out
     }
     static func heard(japanese s: String) -> [Spell] {
@@ -70,7 +79,7 @@ enum Spell: CaseIterable {
             .kagune: ["カグネ", "赫子", "カグネイ", "リンカク"],
             .countdown: ["1000引ク7", "千引ク七", "1000マイナス7", "千マイナス七", "センヒクナナ", "1000-7", "教エテヨ", "オシエテヨ"],
         ]
-        return allCases.filter { spellings[$0]!.contains(where: t.contains) }
+        return allCases.filter { spellings[$0]?.contains(where: t.contains) == true }
     }
     static func heard(russian s: String) -> [Spell] {
         let cleaned = s.lowercased()
@@ -98,6 +107,8 @@ enum Spell: CaseIterable {
         {
             out.append(.countdown)
         }
+        if ["ничего никогда не происходит", "никогда ничего не происходит"].contains(where: words.contains) { out.append(.nothing) }
+        if ["миллиарды должны умереть", "миллиарды должны погибнуть"].contains(where: words.contains) { out.append(.billions) }
         return out
     }
 }
