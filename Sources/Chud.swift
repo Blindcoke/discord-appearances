@@ -246,8 +246,16 @@ let chudShaderSource = """
       float2 F=Q-float2(yaw*12.*squeeze,0); F.y-=open*.7*smoothstep(800.,1000.,F.y);
       float4 fa=sheet(A,F,lod);
       float2 N=Q-float2(yaw*95.*squeeze,pitch*110.);
-      float lidOpen=clamp((u.eyeLs.x+u.eyeLs.y+u.eyeRs.x+u.eyeRs.y)*1.1,.22,1.);
-      float features=sheet(B,N,lod).r, eyes=sheet(B,float2(N.x,626.+(N.y-626.)/lidOpen),lod).g;
+      float features=sheet(B,N,lod).r, squint=sheet(B,N,lod).g, eyes=0;
+      // each eye opens, closes and looks around like the wearer's own; the drawing's squint is what closed eyes look like
+      for(int i=0;i<2;i++){ float4 Es=i==0?u.eyeLs:u.eyeRs; float2 e=N-(i==0?float2(460,630):float2(740,636)); if(abs(e.x)>95.||abs(e.y)>70.) continue;
+        float op=smoothstep(.12,.30,Es.x+Es.y); const float HW=50.; float x=e.x/HW, y=-e.y, up=min(Es.x*54.,34.)*op, dn=min(Es.y*50.,24.)*op, k=1-x*x*x*x;
+        float top=(y-up*k-x*(i==0?-3.:3.))/sqrt(1+pow(4*up*x*x*x/HW,2.)), low=(y+dn*k)/sqrt(1+pow(4*dn*x*x*x/HW,2.)); float in_=smoothstep(1.,-1.,top)*smoothstep(-1.,1.,low)*step(abs(x),1.);
+        // a solid black dot, as in the original drawings, half hidden by heavy lids
+        float dotR=length((float2(e.x,y)-float2(clamp(Es.z*62.,-26.,26.),Es.w*36.+(up-dn)*.5))/float2(1.12,1.)); float dot_=smoothstep(21.,19.,dotR);
+        float lids=max(smoothstep(4.6,2.8,abs(top)),smoothstep(3.2,1.6,abs(low)))*step(abs(x),1.02);
+        float2 bag=float2(e.x-6.,y+dn+11.+.004*e.x*e.x); float under=smoothstep(3.,1.5,abs(bag.y))*step(abs(bag.x),24.);
+        eyes=max(squint*(1-op),max(max(dot_*in_,lids),under)*op); }
       float drop=open*mix(arch,.8,smoothstep(925.,990.,N.y)); float upper=sheet(B,N,lod).b, lower=sheet(B,N-float2(0,drop),lod).a;
       float seam=912.+max(0.,N.x-600.)*.07; float gape=open>4.?smoothstep(-1.5,1.5,N.y-seam)*smoothstep(1.5,-1.5,N.y-seam-open*arch)*smoothstep(0.,.06,arch):0.;
       float teeth=gape*smoothstep(1.5,-1.5,N.y-seam-min(open*arch*.35,22.))*step(18.,open);

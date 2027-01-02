@@ -523,6 +523,19 @@ func selfTest(_ which: String) -> Bool {
                     check(diff(px(mid), drawn) > 20 && minAlpha(mid) == 255 && fx.busy && fx.chud, "\(name): \(p) plays as Chud")
                     check(diff(px(play(me, seconds - 2)), drawn) < 1.5 && !fx.busy && fx.chud, "\(name): \(p) ends cleanly")
                 }
+                func pupils(_ i: CIImage) -> [Bool] {  // is there a dark pupil in the left and right eye?
+                    [CGPoint(x: 875, y: 604), CGPoint(x: 1043, y: 602)].map { p in
+                        var b = [UInt8](repeating: 0, count: 4)
+                        let r = CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12)
+                        fx.ci.render(
+                            i.cropped(to: r).applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: r)]),
+                            toBitmap: &b, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: rgb)
+                        return b[0] < 90
+                    }
+                }
+                check(pupils(play(me, 1)) == [true, true], "\(name): Chud's eyes are open when yours are")
+                check(pupils(play(testPerson(blink: 0.95, bg: room), 1)) == [false, false], "\(name): Chud closes his eyes with you")
+                check(pupils(play(me, 1)) == [true, true], "\(name): Chud's eyes open again")
                 check(minAlpha(play(room, 1)) == 255, "\(name): Chud works without a face")
                 _ = play(me, 1)
                 fx.cast(.becomeKaneki)
