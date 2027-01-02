@@ -74,11 +74,31 @@ Say **"Hypergamy"** (macOS 26 or later), or pick **Explain Hypergamy** in the me
 
 A macOS menu bar app. It passes your webcam through the effect and into the OBS Virtual Camera, which Discord uses as its camera. All processing is local.
 
-## Setup (macOS 14+, Apple silicon, Xcode)
+## Setup
 
-1. `brew install --cask obs`, open OBS once and click **Start Virtual Camera**. Approve the camera extension in System Settings > General > Login Items & Extensions > Camera Extensions. Then **quit OBS**: it only needs to be installed, not running.
-2. `./build.sh`, then `open "build/Discord Appearances.app"` and allow camera and microphone access. The microphone is only for the spoken powers; you can say no.
-3. Restart Discord and pick **OBS Virtual Camera** in Settings > Voice & Video.
+You need a Mac with Apple silicon (M1 or newer), macOS 14 or later, and Xcode from the App Store (open it once so it finishes installing). Spoken phrases need macOS 26 or later.
+
+1. Install [OBS](https://obsproject.com) (or `brew install --cask obs`), open it once and click **Start Virtual Camera**. Approve the camera extension in System Settings > General > Login Items & Extensions > Camera Extensions. Then **quit OBS**: it only needs to be installed, not running.
+2. In Terminal, download, build and open the app:
+
+        git clone https://github.com/Blindcoke/discord-appearances.git
+        cd discord-appearances
+        ./build.sh
+        open "build/Discord Appearances.app"
+
+3. Allow camera and microphone access. The microphone is only for the spoken powers; you can say no.
+4. Restart Discord and pick **OBS Virtual Camera** in Settings > Voice & Video.
+
+Keep the app open and turn on your camera in Discord. You start as Itachi. To change:
+
+| To become | Do this | Or say |
+|---|---|---|
+| **Chud** | Two fists on your eyes, like crying | "Nothing ever happens" |
+| **The teacher** | No gesture | "Hypergamy" |
+| **Kaneki** | Thumb pressed on your bent index finger, other fingers open | "Kaneki" |
+| **Itachi** | Two fingers up, together | "Itachi" |
+
+You can also switch in the bird menu.
 
 ## Menu (bird icon)
 
@@ -97,6 +117,28 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
 - The microphone is open only while your camera is being watched, and works even if you are muted in Discord. Speech is recognised on this Mac by Apple's models and is not recorded. The Japanese model is downloaded once from Apple.
 - Words can be missed with some accents (Tsukuyomi most often), and close sound-alikes ("camera to Syria") can set it off.
 
+## Working on it
+
+1. Create a branch: `git switch -c my-change`.
+2. Edit the code. For Xcode, open `Package.swift`.
+3. Format it: `swift format -i -r Sources`.
+4. Quit the app from its bird menu, run `./build.sh` and open it again.
+5. Run the [tests](#tests), then open a pull request. Without write access, fork the repo first.
+
+| File in `Sources/` | What it does |
+|---|---|
+| `Effect.swift` | The engine: current look, powers, timing and drawing |
+| `Chud.swift`, `Teacher.swift` | Drawings and animations of those looks |
+| `Costume.swift` | Face tracking and the costume |
+| `Hands.swift` | Hand gestures and the teacher's stick |
+| `Voice.swift` | Spoken phrases |
+| `Shaders.swift` | Shared graphics code |
+| `VirtualCamera.swift` | Sending video to OBS's camera |
+| `main.swift` | The menu, camera and command-line options |
+| `Preview.swift`, `SelfTest.swift` | Preview pictures and tests |
+
+To add a character, start from `Teacher.swift`, the smallest one. Then add its look in `Effect.swift`, its phrase in `Voice.swift` and its menu item in `main.swift`.
+
 ## Design notes
 
 - `Hands.swift` turns Vision's 21 hand points into signs, which must be held and released. The same points keep your real hand in front of the wig and cloak.
@@ -108,7 +150,6 @@ A macOS menu bar app. It passes your webcam through the effect and into the OBS 
 - If the camera is unplugged or stalls, the app shows the opening scene and reconnects, to another camera if needed.
 - It borrows OBS's camera driver because shipping its own camera extension needs a signing identity. Shaders compile at launch (about 0.3 s) so that building doesn't need Xcode's separate Metal Toolchain.
 - Logs: `/usr/bin/log stream --predicate 'subsystem == "local.discord-appearances"'`
-- To work on it in Xcode, open `Package.swift`. Format with `swift format -i -r Sources`.
 
 ## Tests
 
