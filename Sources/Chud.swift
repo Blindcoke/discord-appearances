@@ -42,7 +42,7 @@ enum ChudArt {
             c.fillEllipse(in: CGRect(x: x - rx, y: y - ry, width: rx * 2, height: ry * 2))
         }
         /// Centred text, shrunk to the sheet. `halo` strokes it wide instead of filling it.
-        func text(_ s: String, fonts: [String], y: CGFloat, halo: CGFloat = 0) {
+        func text(_ s: String, fonts: [String], y: CGFloat, width: CGFloat = 1100, halo: CGFloat = 0) {
             func line(_ size: CGFloat) -> CTLine {
                 let f = fonts.lazy.compactMap { NSFont(name: $0, size: size) }.first ?? NSFont.boldSystemFont(ofSize: size)
                 return CTLineCreateWithAttributedString(
@@ -51,9 +51,9 @@ enum ChudArt {
                         attributes: [.font: f, NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true]))
             }
             let wide = CTLineGetTypographicBounds(line(100), nil, nil, nil)
-            let l = line(100 * 1100 / wide)
+            let l = line(100 * width / wide)
             c.saveGState()
-            c.translateBy(x: (CGFloat(side) - 1100) / 2, y: y)
+            c.translateBy(x: (CGFloat(side) - width) / 2, y: y)
             c.scaleBy(x: 1, y: -1)
             c.textPosition = .zero
             c.setTextDrawingMode(halo > 0 ? .fillStroke : .fill)
@@ -182,6 +182,8 @@ enum ChudArt {
         let captionArea = Layer()
         for (l, h) in [(captions, CGFloat(0)), (captionArea, 12)] {
             l.text("nothing ever happens.", fonts: ["BradleyHandITCTT-Bold", "MarkerFelt-Wide"], y: 340, halo: h)
+            l.text("bonk!", fonts: ["MarkerFelt-Wide"], y: 570, width: 340, halo: h)
+            l.text("press it", fonts: ["BradleyHandITCTT-Bold", "MarkerFelt-Wide"], y: 735, width: 360, halo: h)
             l.text("BILLIONS MUST DIE", fonts: ["Impact", "HelveticaNeue-CondensedBlack"], y: 980, halo: h)
         }
         return [
@@ -211,7 +213,7 @@ enum ChudArt {
 let chudShaderSource = """
 
     // ---------- Chud ----------
-    // chud: worn, mouth open (sheet units), tears, handwriting | chudPlay: seconds since the change began, becoming Chud, "nothing" clock, "billions" clock (-1 if not)
+    // chud: worn, mouth open (sheet units), tears, handwriting | chudPlay: seconds since the change began, becoming Chud, "nothing" clock, "billions" clock (-1 if not) | button: seconds since it was pressed (-1 if not), how far down, sinking away, the bonk
     constexpr sampler penS(filter::linear, mip_filter::linear, address::clamp_to_edge);
     constant float3 INK=float3(.16,.16,.165), PAPER=float3(.965,.963,.95);
     float4 sheet(texture2d<float> t, float2 P, float lod){ if(any(P<2.)||any(P>1198.)) return 0; return t.sample(penS,float2(P.x,1200.-P.y)/1200.,level(lod)); }
@@ -239,6 +241,7 @@ let chudShaderSource = """
       // the head: layers at different depths slide past each other as it turns
       float boil=floor(T*6.); float2 P=float2(600+q.x*240.,628-q.y*240.);
       P+=(float2(vnoise(P*.022+boil*7.3),vnoise(P*.022+boil*3.1+40.))-.5)*5.;
+      P=float2(600,900)+(P-float2(600,900))*float2(1-.13*u.button.w,1+.24*u.button.w);   // squashed by a falling bomb
       float lod=max(0.,log2(240./(S*1080.)));
       float squeeze=1/max(.72,sqrt(1-yaw*yaw)); float2 Q=float2(600+(P.x-600)*squeeze,P.y);
       float4 ph=sheet(A,float2(P.x+yaw*70.,P.y-pitch*40.),lod);
@@ -284,13 +287,15 @@ let chudShaderSource = """
     float2 scribble(float2 p, float k){ const float ROWS=11.; float2 s=rot(p-float2(ASPECT*.5,.5),.42); s.y=.95-s.y; s.y+=.014*sin(s.x*9.)+.02*(vnoise(s*6.)-.5);
       float r=s.y*ROWS/1.9, row=floor(r), f=r-row, along=(s.x+1.1)/2.2; if(fmod(abs(row),2.)>.5) along=1-along; float at=k*(ROWS+1.)-row;
       float on=smoothstep(0.,.02,at-along); float line=smoothstep(.10,.05,min(f,1-f))+smoothstep(.05,.02,abs(f-.5+.12*sin(along*40.)))*.8; return float2(on,saturate(line)*on); }
-    float4 caption(texture2d<float> C, float2 p, float2 at, float wide, float row){ float2 d=(p-at)/wide*1100.; float2 P=float2(600+d.x,row-d.y); if(abs(d.y)>190.) return 0; return sheet(C,P,0.); }
+    float4 caption(texture2d<float> C, float2 p, float2 at, float wide, float row){ float2 d=(p-at)/wide*1100.; float2 P=float2(600+d.x,row-d.y); if(abs(d.y)>95.) return 0; return sheet(C,P,0.); }
 
-    fragment float4 chudPlayFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> scene [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> C [[texture(2)]]){
+    fragment float4 chudPlayFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> scene [[texture(0)]], texture2d<float> mask [[texture(1)]], texture2d<float> C [[texture(2)]], texture2d<float> handT [[texture(3)]]){
       float2 uv=in.uv; float T=u.time.y, nt=u.chudPlay.z, bt=u.chudPlay.w, ct=u.chudPlay.x; float2 face=u.headR.z>.1?u.head.xy:float2(ASPECT*.5,.6); float3 ink=inkAt(in.uv);
-      const float PRESS=1.25; float red=0;
-      if(bt>=0){ red=smoothstep(PRESS,PRESS+.06,bt)*(1-smoothstep(5.3,6.,bt)); float k=max(0.,bt-PRESS);
-        float z=1+red*(.10+.035*k); float2 f=face/float2(ASPECT,1); uv=f+(uv-f)/z; uv+=red*(.016*exp(-k*2.2)+.0015)*float2(sin(T*83.),cos(T*97.)); uv=clamp(uv,0.,1.); }
+      const float BONK=3.2; float red=0, b=u.button.x, headTop=face.y+2.5*u.head.z;
+      float lower=clamp(headTop-.66,0.,.32)*smoothstep(1.9,2.6,b)*(1-smoothstep(4.,4.9,b));   // look up a little, to see what is coming
+      if(b>=0){ red=smoothstep(0.,.06,b)*step(b,BONK);
+        float z=1+(.10+.05*b)*red*(1-smoothstep(BONK-.7,BONK-.1,b)); float2 f=face/float2(ASPECT,1); uv=f+(uv-f)/z; uv.y+=lower;
+        float shake=red*(.016*exp(-b*2.2)+.0015)+step(BONK,b)*.012*exp(-(b-BONK)*7.); uv+=shake*float2(sin(T*83.),cos(T*97.)); uv=clamp(uv,0.,1.); }
       float2 p=in.uv*float2(ASPECT,1), ps=uv*float2(ASPECT,1); float3 c=scene.sample(smp,uv).rgb; float m=smoothstep(.25,.75,mask.sample(smp,uv).r);
 
       if(nt>=0){ // "Nothing ever happens": the room becomes a page, and the chart stays perfectly flat
@@ -305,19 +310,42 @@ let chudShaderSource = """
         float4 s=caption(C,p,float2(ASPECT*.5,.13),1.25,300.); float seen=smoothstep(0.,.02,smoothstep(1.,3.6,nt)*1.35-(p.x-.24))*(1-smoothstep(7.8,8.5,nt));
         c=mix(c,PAPER,s.a*seen); c=mix(c,ink,s.g*seen); }
 
-      if(bt>=0){ // "Billions must die": the big red button
-        float2 d=ps-face; float a=atan2(d.y,d.x), rays=step(.5,fract(a*14./6.2832+T*.06)); float3 wall=mix(float3(.80,.05,.04),float3(.62,.02,.03),rays);
-        c=mix(c,wall,red*(1-m)); c=mix(c,c*float3(1.,.80,.77),red*m*.8); c=mix(c,float3(1),exp(-pow((bt-PRESS-.02)/.06,2.))*.8);
-        float up=smoothstep(.05,.5,bt)*(1-smoothstep(2.3,2.8,bt)), push=smoothstep(PRESS-.12,PRESS,bt)*(1-smoothstep(PRESS+.25,PRESS+.5,bt));
-        if(up>.001){ float2 b=p-float2(1.48,mix(-.26,.14,up)); b+=.003*(float2(vnoise(b*20.+floor(T*6.)),vnoise(b*20.+50.+floor(T*6.)))-.5);
-          float2 h=abs(b-float2(0,-.06))-float2(.155,.045); float box=length(max(h,0.))+min(max(h.x,h.y),0.)-.012; c=mix(c,PAPER,smoothstep(.014,.012,box)); c=mix(c,ink,smoothstep(.0035,.0018,abs(box)));
-          float tall=mix(.085,.03,push); float dome=(length(float2(b.x/.115,max(b.y,0.)/tall))-1)*min(.115,tall); dome=max(dome,-b.y-.004); float dm=smoothstep(.001,-.001,dome);
-          c=mix(c,float3(.90,.10,.08),dm); c=mix(c,float3(1.,.75,.72),dm*smoothstep(.022,.014,length((b-float2(-.045,tall*.55))*float2(1,1.8)))); c=mix(c,ink,smoothstep(.0035,.0018,abs(dome))); }
-        // the words are stamped one at a time
-        float4 s=0; float gone=1-smoothstep(5.3,5.8,bt); const float EDGES[4]={0.,.487,.760,1.}; 
-        for(int i=0;i<3;i++){ float t=bt-PRESS-.35-.38*i; if(t<0) continue; float mid=(EDGES[i]+EDGES[i+1])*.5; float2 at=float2(ASPECT*.5+(mid-.5)*1.4,.13); float z=1+1.1*exp(-t*16.); float2 v=at+(p-at)/z; float x=(v.x-(ASPECT*.5-.7))/1.4;
-          if(x<EDGES[i]-(i==0?.03:0.)||x>EDGES[i+1]+(i==2?.03:0.)) continue; s=max(s,caption(C,v,float2(ASPECT*.5,.13),1.4,925.)); }
-        c=mix(c,INK*.3,s.a*gone); c=mix(c,float3(1),s.g*gone); }
+      if(bt>=0){ // "Billions must die": a big red button that waits for the wearer's hand
+        float wob=floor(T*6.); float hand=u.power.w>0?smoothstep(.3,.7,handT.sample(smp,uv).r):0.;
+        if(b>=0){ float2 d=ps-face; float a=atan2(d.y,d.x), rays=step(.5,fract(a*14./6.2832+T*.06)), siren=.8+.2*sin(T*9.); float3 wall=mix(float3(.80,.05,.04),float3(.62,.02,.03),rays)*siren;
+          c=mix(c,wall,red*(1-m)); c=mix(c,c*float3(1.,.80,.77),red*m*.8); c=mix(c,float3(1),exp(-pow((b-.02)/.06,2.))*.8);
+          float still=step(BONK,b)*(1-smoothstep(9.2,10.,b)); c=mix(c,float3(lum(c)),still*.55*(1-m)); }   // the colour drains out of the joke
+        float up=smoothstep(.05,.5,bt)*(1-u.button.z)*(b>=0?1-smoothstep(.7,1.2,b):1.), push=b>=0?1-smoothstep(.3,.6,b):u.button.y; bool waiting=b<0;
+        if(up>.001){ float2 q=p-float2(1.42,mix(-.30,.30,up)); q+=.003*(float2(vnoise(q*20.+wob),vnoise(q*20.+50.+wob))-.5); float3 under=c;
+          float2 h=abs(q-float2(0,-.06))-float2(.155,.045); float box=length(max(h,0.))+min(max(h.x,h.y),0.)-.012; c=mix(c,PAPER,smoothstep(.014,.012,box)); c=mix(c,ink,smoothstep(.0035,.0018,abs(box)));
+          float tall=mix(.085,.03,push); float dome=(length(float2(q.x/.115,max(q.y,0.)/tall))-1)*min(.115,tall); dome=max(dome,-q.y-.004); float dm=smoothstep(.001,-.001,dome);
+          float beat=waiting?.5+.5*sin(T*6.):0.; c+=float3(.9,.10,.05)*exp(-max(dome,0.)*26.)*beat*.35*(1-dm)*smoothstep(0.,.02,box);
+          c=mix(c,float3(.84+.16*beat,.10,.08),dm); c=mix(c,float3(1.,.75,.72),dm*smoothstep(.022,.014,length((q-float2(-.045,tall*.55))*float2(1,1.8)))); c=mix(c,ink,smoothstep(.0035,.0018,abs(dome)));
+          if(waiting){ float bob=.012*sin(T*6.); float4 s=caption(C,q,float2(0,.262+bob),.78,715.); float2 w=q-float2(0,.118+bob); // "press it", and an arrow
+            float ar=max(smoothstep(.0045,.0025,abs(w.x))*step(0.,w.y)*step(w.y,.085),smoothstep(.0045,.0025,abs(w.y-abs(w.x))*.707)*step(abs(w.x),.028)); float arH=max(smoothstep(.011,.009,abs(w.x))*step(-.008,w.y)*step(w.y,.092),smoothstep(.011,.009,abs(w.y-abs(w.x))*.707)*step(abs(w.x),.034));
+            float vis=smoothstep(.6,.9,bt); c=mix(c,PAPER,max(s.a,arH)*vis); c=mix(c,ink,max(s.g,ar)*vis); }
+          c=mix(c,under,hand); }   // the real hand presses from the front
+        if(b>=0){
+          // the words are stamped one at a time
+          float4 s=0; float gone=1-smoothstep(2.5,2.8,b); const float EDGES[4]={0.,.487,.760,1.};
+          for(int i=0;i<3;i++){ float t=b-.35-.38*i; if(t<0) continue; float mid=(EDGES[i]+EDGES[i+1])*.5; float2 at=float2(ASPECT*.5+(mid-.5)*1.4,.13); float z=1+1.1*exp(-t*16.); float2 v=at+(p-at)/z; float x=(v.x-(ASPECT*.5-.7))/1.4;
+            if(x<EDGES[i]-(i==0?.03:0.)||x>EDGES[i+1]+(i==2?.03:0.)) continue; s=max(s,caption(C,v,float2(ASPECT*.5,.13),1.4,925.)); }
+          c=mix(c,INK*.3,s.a*gone); c=mix(c,float3(1),s.g*gone);
+          // the bomb: falls on the headphones, bounces off
+          float2 top=float2(face.x,min(headTop-lower,.86)); float k=b-BONK;
+          if(b>2.1&&k<1.6){ float fall=saturate((b-2.1)/(BONK-2.1)); float2 at=k<0?float2(top.x+.02*sin(b*17.)*(1-fall),mix(1.16,top.y+.10,pow(fall,1.5))):top+float2(.46*k,.10+.80*k-1.7*k*k);
+            float2 q=rot(p-at,k<0?.12*sin(b*13.)*(1-fall):-6.*k); q+=.003*(float2(vnoise(q*25.+wob),vnoise(q*25.+50.+wob))-.5);
+            float body=(length(q/float2(.056,.092))-1)*.056; float2 f=abs(q-float2(0,.098))-float2(mix(.022,.058,saturate((q.y-.07)/.055)),.028); float fin=max(f.x,f.y); float all=min(body,fin);
+            c=mix(c,PAPER,smoothstep(.012,.010,all)); c=mix(c,ink,smoothstep(.001,-.001,all)); c=mix(c,PAPER,smoothstep(.0025,.0012,abs(body))*step(fin,0.)); c=mix(c,PAPER,smoothstep(.0035,.002,abs(q.x))*step(0.,-fin)*.9);
+            c=mix(c,PAPER,smoothstep(.010,.007,length((q-float2(-.022,-.02))*float2(1,.35))));
+            if(k<0){ float2 w=p-at; for(int i=-1;i<=1;i++){ float len=.10+.05*hash(float2(i,wob)); float l=smoothstep(.0035,.002,abs(w.x-i*.045))*step(.15,w.y)*step(w.y,.15+len); c=mix(c,PAPER,l); } } }
+          if(k>=0&&k<1.3){ float2 w=p-top; float r=length(w), a=atan2(w.y,w.x); float out_=.06+.10*(1-exp(-k*12.)); float ln=step(.72,fract(a*9./6.2832+.1))*smoothstep(out_,out_+.004,r)*smoothstep(out_+.055,out_+.05,r)*step(-.02,w.y)*(1-smoothstep(.25,.4,k));
+            c=mix(c,ink,ln); float z=1+.7*exp(-k*14.); float2 at=float2(top.x-.34,min(top.y+.02,.90)); float4 s2=caption(C,at+rot(p-at,.16)/z,at,.95,530.); float v=1-smoothstep(1.,1.25,k); c=mix(c,PAPER,s2.a*v); c=mix(c,ink,s2.g*v); }
+          // a tumbleweed, then the truth
+          float roll=(b-4.5)/2.6; if(roll>0&&roll<1){ float2 at=float2(mix(-.15,ASPECT+.15,roll),.13+.05*abs(sin(roll*15.))); float2 q=rot(p-at,-roll*26.); float R=.075; if(length(q)<R*1.3){ q+=.012*(float2(vnoise(q*45.),vnoise(q*45.+20.))-.5); float l=0, hl=0;
+              for(int i=0;i<7;i++){ float2 e=rot(q,i*.9)-float2(.012*sin(i*2.3),.010*cos(i*3.1)); e.y*=1.15+.28*i; float x=abs(length(e)-R*(.95-.03*i)); l=max(l,smoothstep(.0034,.0016,x)); hl=max(hl,smoothstep(.0075,.006,x)); } c=mix(c,PAPER,hl); c=mix(c,mix(ink,float3(.45,.30,.14),.6),l); } }
+          float4 n=caption(C,p,float2(ASPECT*.5,.13),1.25,300.); float seen=smoothstep(0.,.02,smoothstep(6.2,7.8,b)*1.35-(p.x-.24))*(1-smoothstep(9.3,9.9,b));
+          c=mix(c,PAPER,n.a*seen); c=mix(c,ink,n.g*seen); } }
 
       if(ct>=0){ // one look is scribbled over, the next appears as the scribble is rubbed away
         const float BR=1.1; float2 s; float cover; if(ct<BR){ s=scribble(p,ct/BR*1.04); cover=s.x; float g=lum(c); c=mix(c,float3(g),smoothstep(0.,.5,ct)*.9); } 

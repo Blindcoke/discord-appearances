@@ -4,7 +4,7 @@ let shaderSource = """
     constant float ASPECT = 1.77777778, CAM = 3.2;
     struct Vtx { float4 pos, nrm, uv; };
     struct Inst { float4 pos, fwd, up, misc; };           // pos.w scale, fwd.w flap phase, up.w flap strength, misc: alpha, seed, isFeather, -
-    struct U { float4 time, env, env2, flags, head, headR, eyeL, eyeR, eyeLs, eyeRs, skin, light, power, ball, spell, view, kaneki, claw, chud, chudPlay; };
+    struct U { float4 time, env, env2, flags, head, headR, eyeL, eyeR, eyeLs, eyeRs, skin, light, power, ball, spell, view, kaneki, claw, chud, chudPlay, button; };
     // time: t, clock, reveal, bodyLight | env: genjutsu, smoke, bgMix, eyeGlow | env2: vignette, ember, spin, layer | flags: hasPlate, costume, hasMask, intro
     // head: centre xy (frame heights, y up), scale, roll | headR: yaw, pitch, confidence, body roll | eye: centre xy, half width, angle | eyes: open up, open down, iris xy
 

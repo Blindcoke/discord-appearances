@@ -24,7 +24,7 @@ func fitFill(_ i: CIImage) -> CIImage {
 
 private struct Uniforms {
     var time, env, env2, flags, head, headR, eyeL, eyeR, shapeL, shapeR, skin, light, power, ball, spell, view, kaneki, claw, chud,
-        chudPlay: SIMD4<Float>
+        chudPlay, button: SIMD4<Float>
 }
 
 /// A shape in GPU memory.
@@ -244,6 +244,8 @@ final class Effect {
         returning = false
         returnToItachi = false
         spell = nil
+        pressedAt = nil
+        squash = 0
         look = .itachi
         changeAt = nil
         ballLevel = 0
@@ -263,7 +265,32 @@ final class Effect {
     /// Anime impact & crimson cracks spread, then the picture shatters and the new look emerges behind it.
     static let breakAt = 1.1, changeLength = 3.6, scribbleLength = 2.4
     static let vanish = 1.5, burstLength = vanish + (duration - 0.25) / 1.25
-    static let lengths: [Power: Double] = [.blackFlames: 8, .redMoon: 9, .eyes: 5.6, .kagune: 9, .kakugan: 5.6, .nothing: 9, .billions: 6]
+    static let lengths: [Power: Double] = [.blackFlames: 8, .redMoon: 9, .eyes: 5.6, .kagune: 9, .kakugan: 5.6, .nothing: 9]
+    /// The big red button waits for a real hand. Seconds after the press: the bomb lands at `bonk`, all is over at `buttonShow`.
+    static let buttonAt = SIMD2<Float>(1.42, 0.30), buttonWait = 20.0, bonk = 3.2, buttonShow = 10.0
+    private(set) var pressedAt: Double?
+    private var squash: Float = 0, pressing = 0.0, handAway = false
+    private func watchButton(_ clock: Double, _ dt: Double) {
+        guard let s = spell, s.kind == .billions, pressedAt == nil else {
+            squash = max(0, squash - Float(dt) * 4)
+            return
+        }
+        guard handSigns else {  // nobody is watching the hands, so it presses itself
+            if clock - s.at > 1.5 { pressedAt = clock }
+            return
+        }
+        let b = Effect.buttonAt
+        let depth = hands.points.filter { abs($0.x - b.x) < 0.13 && $0.y > b.y - 0.12 }.map { (b.y + 0.085 - $0.y) / 0.085 }.max() ?? 0
+        if depth <= 0 { handAway = true }  // a hand that was already there when it came up does not count
+        let down = handAway && clock - s.at > 0.5 ? min(1, max(0, depth)) : 0
+        squash += (down - squash) * 0.5
+        pressing = down > 0.5 ? pressing + dt : 0
+        if pressing > 0.08 { pressedAt = clock }
+    }
+    private func spellOver(_ s: (kind: Power, at: Double), _ clock: Double) -> Bool {
+        guard s.kind == .billions else { return clock - s.at >= Effect.lengths[s.kind]! }
+        return pressedAt.map { clock - $0 >= Effect.buttonShow } ?? (clock - s.at >= Effect.buttonWait + 0.6)
+    }
     private var wantedPower: Power?, lastBreak: Double?, handsLogged = 0.0
     /// Starts at the next frame, unless another one (or the entrance) is still playing.
     func cast(_ p: Power) { wantedPower = p }
@@ -292,7 +319,8 @@ final class Effect {
             }
         }
         if let b = burstAt, clock - b >= Effect.burstLength { burstAt = nil }
-        if let s = spell, clock - s.at >= Effect.lengths[s.kind]! { spell = nil }
+        if let s = spell, spellOver(s, clock) { spell = nil }
+        watchButton(clock, dt)
         shattered = false
         if let c = changeAt {
             if clock - c >= Effect.breakAt, lastBreak != c {
@@ -332,6 +360,10 @@ final class Effect {
             } else if w == .becomeChud || w == .nothing || w == .billions {
                 if chud {  // already here: play the phrase instead
                     spell = (w == .billions ? .billions : .nothing, clock)
+                    pressedAt = nil
+                    squash = 0
+                    pressing = 0
+                    handAway = false
                 } else {
                     changeTo = .chud
                     changeAt = clock
@@ -454,6 +486,7 @@ final class Effect {
         let costume = self.costume || look != .itachi
         let nothingFor = since(.nothing, clock)
         let billionsFor = since(.billions, clock)
+        let pressFor = billionsFor == nil ? nil : pressedAt.map { clock - $0 }
         let scribbling = changeFor != nil && changeTo == .chud
         let casting = spell != nil || changeFor != nil
         let follow =
@@ -571,9 +604,15 @@ final class Effect {
                 Float(
                     max(
                         smooth(0.9, 2.2, clock - chudAt) * (1 - smooth(6.5, 7.5, clock - chudAt)),
-                        nothingFor.map { smooth(0.3, 1.5, $0) * (1 - smooth(7.8, 8.9, $0)) } ?? 0)),
+                        nothingFor.map { smooth(0.3, 1.5, $0) * (1 - smooth(7.8, 8.9, $0)) } ?? pressFor.map {
+                            smooth(4.6, 5.8, $0) * (1 - smooth(9, 9.8, $0))
+                        } ?? 0)),
                 Float(smooth(0.9, 3.0, clock - chudAt) + smooth(9, 10, clock - chudAt))),
-            chudPlay: SIMD4(Float(changeFor ?? -1), scribbling ? 1 : 0, Float(nothingFor ?? -1), Float(billionsFor ?? -1)))
+            chudPlay: SIMD4(Float(changeFor ?? -1), scribbling ? 1 : 0, Float(nothingFor ?? -1), Float(billionsFor ?? -1)),
+            button: SIMD4(
+                Float(pressFor ?? -1), squash,
+                pressFor == nil ? Float(billionsFor.map { smooth(Effect.buttonWait, Effect.buttonWait + 0.6, $0) } ?? 0) : 0,
+                Float(pressFor.map { $0 < Effect.bonk ? 0 : exp(-($0 - Effect.bonk) * 4) * cos(($0 - Effect.bonk) * 20) } ?? 0)))
         let ub = MemoryLayout<Uniforms>.stride
         func pass(_ targets: [(MTLTexture, MTLTexture?)], clear: Bool, depth z: Bool = false, _ body: (MTLRenderCommandEncoder) -> Void) {
             let d = MTLRenderPassDescriptor()
@@ -731,7 +770,7 @@ final class Effect {
             if ballLevel > 0, !kaneki { quad(fireT, ballP, []) }
             if moonFor != nil { quad(skyT, skyP, []) }
             if scribbling || (chud && changeFor == nil) {
-                quad(out, chudPlayP, [dressT, dressM, chudSheets[2]])
+                quad(out, chudPlayP, [dressT, dressM, chudSheets[2], handT])
             } else if kaneki || changeFor != nil {
                 if kaguneFor != nil || (kaneki && changeFor.map({ $0 >= Effect.breakAt }) == true) {
                     quad(skyT, ghoulSkyP, [])
