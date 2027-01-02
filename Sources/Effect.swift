@@ -273,15 +273,12 @@ final class Effect {
     var chud: Bool { look == .chud }
     var teacher: Bool { look == .teacher }
     private(set) var page = 0  // what is on the teacher's board: the chart, or "nothing ever happens"
-    private var lessonAt = 0.0
-    private(set) var pointer = SIMD2<Float>(0.9, 0.86)
-    /// The pointer follows a raised finger, and points by itself when there is none.
+    private(set) var pointer = TeacherArt.rest
+    private(set) var stick = Stick()
+    /// The pointer is the wearer's: it only moves when a hand does.
     private func teach(_ clock: Double) {
-        let finger = handSigns ? hands.hands.compactMap { $0.joints[.indexTip] }.filter { $0.y > 0.3 }.max { $0.y < $1.y } : nil
-        let to =
-            finger.map { SIMD2(max(0.66, min(1.68, $0.x)), max(0.34, min(0.93, $0.y))) }
-            ?? TeacherArt.pointing(clock - lessonAt, page: page)
-        pointer += (to - pointer) * (finger == nil ? 0.16 : 0.4)
+        if handSigns { stick.follow(hands.joints, from: pointer, at: clock) }
+        if stick.held { pointer += (stick.target - pointer) * 0.45 }
     }
     private var changeAt: Double?, changeTo = Look.kaneki, chudAt = 0.0, shattered = false, clawLean: Float = 0
     /// Anime impact & crimson cracks spread, then the picture shatters and the new look emerges behind it.
@@ -349,7 +346,8 @@ final class Effect {
                 lastBreak = c
                 look = changeTo
                 chudAt = clock
-                lessonAt = clock + 0.9  // when the scribble is gone
+                stick = Stick()
+                pointer = TeacherArt.rest
                 shattered = true  // keep the last picture of the old look: its pieces fly away
             }
             if clock - c >= (changeTo == .kaneki ? Effect.changeLength : Effect.scribbleLength) { changeAt = nil }
@@ -382,9 +380,7 @@ final class Effect {
                 returning = false
             } else if w == .hypergamy || (w == .nothing && teacher) {
                 page = w == .nothing ? 1 : 0
-                if teacher {
-                    lessonAt = clock
-                } else {
+                if !teacher {
                     changeTo = .teacher
                     changeAt = clock
                     if !costume { tracker.reset() }
@@ -646,7 +642,7 @@ final class Effect {
                 Float(pressFor ?? -1), squash,
                 pressFor == nil ? Float(billionsFor.map { smooth(Effect.buttonWait, Effect.buttonWait + 0.6, $0) } ?? 0) : 0,
                 Float(pressFor.map { $0 < Effect.bonk ? 0 : exp(-($0 - Effect.bonk) * 4) * cos(($0 - Effect.bonk) * 20) } ?? 0)),
-            teach: SIMD4(pointer.x, pointer.y, Float(clock - lessonAt), Float(page)), teacher: .zero)
+            teach: SIMD4(pointer.x, pointer.y, 0, 0), teacher: .zero)
         // the teacher is small and stays put: the wearer's moves become a lean, a bounce and the head
         let seat = TeacherArt.feet
         let lean = max(-0.28, min(0.28, (f.centre.x - 0.889) * 0.45))

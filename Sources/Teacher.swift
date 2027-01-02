@@ -93,7 +93,7 @@ enum TeacherArt {
         c.fill(CGRect(x: x - 6, y: y - 23, width: 5, height: 18))
         c.fill(CGRect(x: x + 1, y: y - 23, width: 5, height: 18))
     }
-    /// The lesson. Arrows are revealed from where they start, so each half is drawn on the board as he talks.
+    /// The lesson.
     static func chart() -> CGImage {
         paint(W, H) { c in
             text("HYPERGAMY", 1250, 922, 84)
@@ -209,45 +209,18 @@ enum TeacherArt {
     // MARK: Movement, in frame heights
 
     static let feet = SIMD2<Float>(0.33, 0.075), headSize: Float = 0.098
-    /// Where he points when the wearer's hands are down: along with what is being drawn, then back and forth.
-    static func pointing(_ t: Double, page: Int) -> SIMD2<Float> {
-        let steps: [(Double, Float, Float)] =
-            page == 1
-            ? [
-                (0, 0.78, 0.80), (0.4, 0.82, 0.80), (1.4, 1.20, 0.80), (1.7, 0.96, 0.62), (2.5, 1.24, 0.62), (2.8, 1.02, 0.45),
-                (4, 1.50, 0.45), (5, 1.22, 0.60),
-            ]
-            : [
-                (0, 0.90, 0.86), (0.4, 0.92, 0.87), (1.2, 1.40, 0.87), (1.6, 0.70, 0.76), (2.9, 0.94, 0.58), (4.2, 1.00, 0.44),
-                (4.8, 1.62, 0.74),
-                (6.2, 1.44, 0.66), (7.5, 1.31, 0.79), (8.2, 0.88, 0.37), (9.4, 1.42, 0.37), (11, 1.31, 0.77), (13, 0.84, 0.66),
-            ]
-        var at = steps.last!
-        if t < at.0, let k = steps.lastIndex(where: { $0.0 <= t }) {
-            let (a, b) = (steps[k], steps[k + 1])
-            let m = Float(smooth(a.0, b.0, t))
-            at = (t, a.1 + (b.1 - a.1) * m, a.2 + (b.2 - a.2) * m)
-        } else if page == 0 {  // the lecture goes on
-            let side = Float(0.5 + 0.5 * tanh(3 * sin((t - 13) * 0.5 - .pi / 2)))
-            at = (t, 0.84 + 0.50 * side, 0.66 + 0.10 * side)
-        }
-        return SIMD2(at.1, at.2 + 0.012 * Float(sin(t * 5)))
-    }
+    /// Where the pointer waits for a hand: on the board's edge, clear of the chart.
+    static let rest = SIMD2<Float>(0.645, 0.62)
 }
 
 /// Compiled together with the other shaders.
 let teacherShaderSource = """
 
-    // teach: pointer tip xy, seconds since the lesson began, page | teacher: feet xy, stretch, lean
+    // teach: pointer tip xy | teacher: feet xy, stretch, lean
     fragment PO teacherFS(FS in [[stage_in]], constant U& u [[buffer(0)]], texture2d<float> room [[texture(0)]], texture2d<float> lesson [[texture(1)]], texture2d<float> body [[texture(2)]],
        texture2d<float> bow [[texture(3)]], texture2d<float> head [[texture(4)]], texture2d<float> headM [[texture(5)]]){
-      float2 p=in.uv*float2(ASPECT,1); float3 c=room.sample(smp,in.uv).rgb; float t=u.teach.z, T=u.time.y; PO o;
-      // the lesson is written on the board: title, then each half from where its arrows start, then the moral
-      float seen; if(u.teach.w>.5){ float line=p.y>.72?0.:p.y>.55?1.:2.; seen=smoothstep(0.,.03,(t-.4-1.2*line)*.62-(p.x-.72-.10*line)); }
-      else if(p.y>.852) seen=smoothstep(0.,.03,(t-.4)*.75-(p.x-.88)); else if(p.y<.405) seen=smoothstep(0.,.03,(t-8.2)*.6-(p.x-.80));
-      else if(p.x<1.157) seen=p.y>.81?smoothstep(1.2,1.6,t):max(smoothstep(0.,.03,(t-1.6)*.16-(p.x-.69)),smoothstep(1.3,1.7,t)*step(1.018,p.x));
-      else seen=p.y>.81?smoothstep(4.3,4.7,t):max(smoothstep(0.,.03,(t-4.8)*.16-(1.625-p.x)),smoothstep(4.4,4.8,t)*step(p.x,1.297));
-      float4 l=lesson.sample(smp,in.uv)*seen; c=c*(1-l.a)+l.rgb;
+      float2 p=in.uv*float2(ASPECT,1); float3 c=room.sample(smp,in.uv).rgb; PO o;
+      float4 l=lesson.sample(smp,in.uv); c=c*(1-l.a)+l.rgb;
       // body: feet stay planted while he breathes, bounces and leans
       float2 f=u.teacher.xy; float2 q=p-f; c*=1-.28*smoothstep(1.,.3,length(q/float2(.15,.022)));
       q.y/=u.teacher.z; q.x=(q.x-u.teacher.w*q.y)*sqrt(u.teacher.z); float2 buv=(q*1280.+float2(320,40))/640.;

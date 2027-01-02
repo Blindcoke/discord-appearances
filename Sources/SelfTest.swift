@@ -269,6 +269,37 @@ func selfTest(_ which: String) -> Bool {
         for t in ["Nothing happened", "nothing ever works", "billions of dollars", "he must die in the game", "it happens"] {
             check(Spell.heard(english: t).isEmpty, "ignores \(t)")
         }
+        do {  // the teacher's stick: joints only
+            func hand(_ x: Float, _ y: Float, tip: Bool = true) -> Stick.Joints {
+                var j: Stick.Joints = [
+                    .wrist: [x, y], .thumbTip: [x - 0.05, y + 0.08], .middlePIP: [x, y + 0.12], .ringPIP: [x + 0.03, y + 0.11],
+                ]
+                if tip { j[.indexTip] = [x - 0.02, y + 0.2] }
+                return j
+            }
+            var s = Stick()
+            let start = SIMD2<Float>(1.1, 0.6)
+            var now = 0.0
+            func go(_ h: [Stick.Joints]) {
+                now += 1.0 / 30
+                s.follow(h, from: start, at: now)
+            }
+            for k in 0..<60 { go([hand(0.3 + (k % 2 == 0 ? 0.004 : 0), 0.05)]) }
+            check(!s.held, "stick: a trembling hand does not take it")
+            for k in 0...30 { go([hand(0.3 + Float(k) * 0.005, 0.05, tip: k % 3 != 0)]) }  // low, and the finger comes and goes
+            check(s.held && s.target.x > 1.3 && abs(s.target.y - 0.6) < 0.02, "stick: a low, half-seen hand moves it \(s.target)")
+            let before = s.target
+            go([])
+            go([hand(0.45, 0.05)])
+            check(simd_distance(s.target, before) < 0.02, "stick: losing the hand for a frame changes nothing")
+            for _ in 0..<30 { go([]) }
+            for _ in 0..<5 { go([hand(1.5, 0.5)]) }
+            check(simd_distance(s.target, before) < 0.02, "stick: another hand picks it up without a jump")
+            for k in 0...5 { go([hand(1.5, 0.5 - Float(k) * 0.01), hand(0.3, 0.3)]) }
+            check(s.target.y < before.y - 0.08 && abs(s.target.x - before.x) < 0.02, "stick: a second hand does not pull it \(s.target)")
+            for k in 0...60 { go([hand(1.5 - Float(k) * 0.02, 0.45 + Float(k) * 0.01)]) }
+            check(s.target == SIMD2(Stick.low.x, Stick.high.y), "stick: it never leaves the board \(s.target)")
+        }
         for t in ["Hypergamy", "let me explain hypergamy", "hyper gamy"] { check(Spell.heard(english: t) == [.hypergamy], "hears \(t)") }
         for t in ["hyper gaming chair", "a hyper game", "gaming", "hypertension"] { check(Spell.heard(english: t).isEmpty, "ignores \(t)") }
         check(Spell.heard(russian: "Гипергамия") == [.hypergamy], "hears hypergamy in Russian")
@@ -562,17 +593,38 @@ func selfTest(_ which: String) -> Bool {
                         rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: rgb)
                     return Int(b[2]) - Int(b[0])
                 }
-                let lesson = play(me, 14, fps: 10)
+                let first = play(me, 1.5)  // the scribble has just gone
+                check(fx.teacher && !fx.busy && colour(first) > 25, "\(name): the board is full from the start")
+                let lesson = play(me, 3, fps: 10)
+                check(fx.pointer == TeacherArt.rest, "\(name): the stick is still until a hand moves it")
                 let lessonPx = px(lesson)
                 let lessonBlue = colour(lesson)
                 check(fx.teacher && !fx.busy && minAlpha(lesson) == 255, "\(name): the teacher appears")
                 check(diff(px(play(room, 2)), lessonPx) < 3, "\(name): the class goes on, and shows nothing of your room, without a face")
-                let low = testHand(pointing, at: CGPoint(x: 1500, y: 420), over: me)
-                _ = play(low, 1)
-                let tip = fx.pointer
-                check(abs(tip.x - 1.33) < 0.08 && abs(tip.y - 0.58) < 0.08, "\(name): the pointer follows a finger \(tip)")
+                func sweep(_ from: CGPoint, _ to: CGPoint, _ seconds: Double) {
+                    let n = Int(seconds * 30)
+                    for k in 1...n {
+                        let m = Double(k) / Double(n)
+                        let at = CGPoint(x: from.x + (to.x - from.x) * m, y: from.y + (to.y - from.y) * m)
+                        _ = play(testHand(pointing, at: at, over: me), 1.0 / 30)
+                    }
+                }
+                let (a, b) = (CGPoint(x: 350, y: 350), CGPoint(x: 560, y: 480))  // far from the board
+                _ = play(testHand(pointing, at: a, over: me), 1)
+                check(!fx.stick.held, "\(name): a resting hand leaves the stick alone")
+                sweep(a, b, 1)
+                let up = fx.pointer
+                check(fx.stick.held, "\(name): a moving hand takes the stick")
+                sweep(b, a, 1)
+                let down = fx.pointer
+                check(up.x - down.x > 0.25 && up.y - down.y > 0.12, "\(name): the stick follows the hand \(up) \(down)")
+                _ = play(me, 1)
+                let left = fx.pointer
+                _ = play(me, 2)
+                check(fx.stick.held && simd_distance(left, fx.pointer) < 0.01, "\(name): the stick stays where it is left")
                 fx.cast(.nothing)
-                let other = play(me, 6, fps: 10)
+                let other = play(me, 1)
+                check(simd_distance(left, fx.pointer) < 0.01, "\(name): a new page leaves the stick alone")
                 check(
                     fx.page == 1 && !fx.busy && lessonBlue > 25 && abs(colour(other)) < 8,
                     "\(name): nothing ever happens on the board too \(lessonBlue) \(colour(other))")

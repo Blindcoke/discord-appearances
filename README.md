@@ -62,13 +62,13 @@ The other looks' powers, and the fireball, are off while Chud is here.
 
 ![The teacher](docs/teacher.png)
 
-Say **"Hypergamy"** (macOS 26 or later; **"Гипергамия"** in Russian), or pick **Explain Hypergamy** in the menu. You become a small Chud standing at a whiteboard, and the chart draws itself. Your room is not shown. His face copies yours, and he leans when you move.
+Say **"Hypergamy"** (macOS 26 or later; **"Гипергамия"** in Russian), or pick **Explain Hypergamy** in the menu. You become a small Chud standing at a whiteboard, with the hypergamy chart on it. Your room is not shown. His face copies yours, and he leans when you move.
 
 | Do this as the teacher | What happens |
 |---|---|
-| **Raise a hand** and point | His pointer follows your index finger. With your hands down he points by himself |
+| **Move a hand**, either one, anywhere in the picture | You hold the stick. It moves with your hand like a cursor on a trackpad, and stays where you leave it. It never moves by itself |
 | Say **"Nothing ever happens"** | The board says so too |
-| Say **"Hypergamy"** again | The lesson starts over |
+| Say **"Hypergamy"** again | The chart comes back |
 | **Cry** (two fists on your eyes), or say **"Billions must die"** | You become Chud |
 | **Two fingers up, together**, or the **knuckle crack** | You become Itachi or Kaneki |
 

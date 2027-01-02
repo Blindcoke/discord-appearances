@@ -637,14 +637,15 @@ func renderTeacher(to dir: String) {
     for _ in 0..<12 { fx.tracker.update(me) }
     _ = play(1, []) { _ in me }
     fx.cast(.hypergamy)
-    var v = play(14, [1.4, 3.0, 5.0, 8.0, 13.0]) { _ in me }
+    var v = play(4, [0.5, 1.4, 1.9, 2.5, 3.5]) { _ in me }
     save(fx, v[4], "\(dir)/teacher.png")
     let finger = testHand(pointing, at: CGPoint(x: 1500, y: 500), over: me)
-    v += play(1, [0.9]) { _ in finger }
+    _ = play(0.5, []) { _ in finger }
+    v += play(1, [0.9]) { s in testHand(pointing, at: CGPoint(x: 1500 - 150 * s, y: 500 - 150 * s), over: me) }
     let tilted = testPerson(turn: 0.5, tilt: 0.25, dx: -250, talk: 1, bg: room)
     v += play(1, [0.9]) { _ in tilted }
     fx.cast(.nothing)
-    v += play(6, [2.0, 5.5]) { _ in me }
+    v += play(2, [0.1, 1.5]) { _ in me }
     save(fx, grid(v, 3), "\(dir)/teacher-lesson.png")
     save(fx, v[8], "\(dir)/teacher-nothing.png")
 }

@@ -202,8 +202,47 @@ struct SignReader {
     }
 }
 
+/// The teacher's pointer, moved by a hand the way a trackpad moves a cursor: it follows how the hand moves, not where it is.
+/// So either hand works, anywhere in the picture, in any pose and even when it is half out of the frame.
+struct Stick {
+    typealias Joints = [VNHumanHandPoseObservation.JointName: SIMD2<Float>]
+    static let gain: Float = 2, low = SIMD2<Float>(0.64, 0.34), high = SIMD2<Float>(1.68, 0.93)
+    private(set) var held = false  // a hand has taken it, and it stays where the hand leaves it
+    private(set) var target = SIMD2<Float>.zero
+    private var last: (joints: Joints, at: Double)?, travel = SIMD2<Float>.zero
+
+    /// How far a hand went between two frames, nil if these do not look like the same hand.
+    private static func step(_ a: Joints, _ b: Joints) -> SIMD2<Float>? {
+        let moves = b.compactMap { k, p in a[k].map { p - $0 } }
+        guard moves.count >= 3 else { return nil }
+        let mid = SIMD2(moves.map(\.x).sorted()[moves.count / 2], moves.map(\.y).sorted()[moves.count / 2])
+        guard simd_length(mid) < 0.3 else { return nil }
+        if let p = a[.indexTip], let q = b[.indexTip], simd_distance(q - p, mid) < 0.08 { return q - p }  // the finger leads, unless it was misread
+        return mid
+    }
+    mutating func follow(_ hands: [Joints], from pointer: SIMD2<Float>, at now: Double) {
+        if let l = last, now - l.at > 0.6 { last = nil }  // gone: the next hand picks it up where it is
+        if last == nil { travel = .zero }
+        guard let l = last else {
+            last = hands.filter { $0.count >= 3 }.max { $0.count < $1.count }.map { ($0, now) }
+            return
+        }
+        let steps = hands.compactMap { h in Stick.step(l.joints, h).map { (h, $0) } }
+        guard let (joints, d) = steps.min(by: { simd_length($0.1) < simd_length($1.1) }) else { return }
+        last = (joints, now)
+        travel += d
+        if !held {  // a hand that only rests in view does not take it
+            guard simd_length(travel) > 0.03 else { return }
+            held = true
+            target = pointer
+        }
+        target = simd_clamp(target + d * Stick.gain, Stick.low, Stick.high)
+    }
+}
+
 final class HandTracker {
     private(set) var hands: [Hand] = []
+    private(set) var joints: [Stick.Joints] = []  // the same hands, unread
     private(set) var points: [SIMD2<Float>] = []  // every point of every hand, even of hands too cut off to read
     private(set) var found = 0  // hands the tracker reported, including ones with too few points to use
     private let seq = VNSequenceRequestHandler()
@@ -214,6 +253,7 @@ final class HandTracker {
     }()
     func reset() {
         hands = []
+        joints = []
         points = []
     }
     func update(_ frame: CIImage) {
@@ -224,6 +264,7 @@ final class HandTracker {
                 .mapValues { SIMD2(Float($0.x) * Float(W) / Float(H), Float($0.y)) }
         }
         hands = all.compactMap { Hand($0) }
+        joints = all
         points = all.flatMap(\.values)
     }
 }
