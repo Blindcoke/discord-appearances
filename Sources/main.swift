@@ -22,6 +22,10 @@ if let i = args.firstIndex(of: "--chud"), i + 1 < args.count {
     renderChud(to: args[i + 1])
     exit(0)
 }
+if let i = args.firstIndex(of: "--teacher"), i + 1 < args.count {
+    renderTeacher(to: args[i + 1])
+    exit(0)
+}
 if let i = args.firstIndex(of: "--gestures"), i + 1 < args.count { exit(renderGestures(to: args[i + 1]) ? 0 : 1) }
 if let i = args.firstIndex(of: "--selftest") { exit(selfTest(i + 1 < args.count ? args[i + 1] : "all") ? 0 : 1) }
 if args.contains("--status") {
@@ -401,6 +405,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .chud:
             add("Nothing Ever Happens", #selector(nothing))
             add("Billions Must Die", #selector(billions))
+            add("Explain Hypergamy", #selector(hypergamy))
+            add("Become Kaneki", #selector(becomeKaneki))
+            add("Return to Itachi", #selector(becomeItachi))
+        case .teacher:
+            add("Explain Hypergamy", #selector(hypergamy))
+            add("Nothing Ever Happens", #selector(nothing))
+            add("Become Chud", #selector(becomeChud))
             add("Become Kaneki", #selector(becomeKaneki))
             add("Return to Itachi", #selector(becomeItachi))
         case .itachi:
@@ -410,6 +421,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Sharingan", #selector(eyes))
             add("Become Kaneki", #selector(becomeKaneki))
             add("Become Chud", #selector(becomeChud))
+            add("Explain Hypergamy", #selector(hypergamy))
         }
         m.addItem(.separator())
         add("Hand Signs", #selector(toggleSigns), on: signs)
@@ -438,6 +450,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func becomeKaneki() { engine.cast(.becomeKaneki) }
     @objc func becomeChud() { engine.cast(.becomeChud) }
     @objc func nothing() { engine.cast(.nothing) }
+    @objc func hypergamy() { engine.cast(.hypergamy) }
     @objc func billions() { engine.cast(.billions) }
     @objc func becomeItachi() { engine.cast(.becomeItachi) }
     @objc func flames() { engine.cast(.blackFlames) }
